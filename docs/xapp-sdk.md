@@ -14,7 +14,7 @@ Starting with **XSlate 2.0.0**, XSlate separates most games and third-party util
 | Shelf | Always Built-In (Offline Out of the Box) | Installable from SD / Store (`glintux/XSlate-Apps`) |
 | :--- | :--- | :--- |
 | **Games** | **Chess**, **Checkers**, **Solitaire**, **Minesweeper**, and **EinkBoy** *(hidden by default)* | All 24 classic games (**Pipkin Lift, Battleship, Connect Four, Connections, D&Diagrams, Forehead, Go, Hearts, Hex, Insider, Jaipur, Knucklebones, Murdle, Picross, Sea Salt, Sudoku, Tabletop, Toy Battle, Train Tracks, Trivia, Underhand, Wavelength, Wordle, Yahtzee**) + community games |
-| **Apps** | All 12 built-in apps (**Study, Hacker News, xkcd, Instapaper, Wallpapers, Wikipedia, Calculator, Notes, Reading Stats, Pomodoro, Sign, Sketchpad**) | **Daily Quote** (live Wi-Fi quote fetcher), **Unit Converter**, and new community apps |
+| **Apps** | All 11 built-in apps (**Study, Hacker News, xkcd, Instapaper, Wallpapers, Wikipedia, Calculator, Notes, Reading Stats, Pomodoro, Sign**) | **Daily Quote** (live Wi-Fi quote fetcher), **Unit Converter**, and new community apps |
 
 ---
 
