@@ -29,6 +29,7 @@
 #include "runtime/WasmAppActivity.h"
 #include "runtime/XAppManifest.h"
 #include "sign/SignActivity.h"
+#include "sketch/SketchActivity.h"
 #include "solitaire/SolitaireActivity.h"
 #include "study/StudyActivity.h"
 #include "ui/ToyboxIcons.h"
@@ -59,6 +60,7 @@ constexpr shelf::Item kApps[] = {
     {"READING STATS", &icon_readingstats_32, &ReadingStatsActivity::create},
     {"POMODORO", &icon_pomodoro_32, &PomodoroActivity::create},
     {"SIGN", &icon_sign_32, &SignActivity::create},
+    {"SKETCHPAD", &icon_sketchpad_32, &SketchActivity::create},
 };
 
 // The two rows Home grows, in reading order. Titles are Title Case because
