@@ -6,6 +6,7 @@
 #include <HalClock.h>
 #include <HalStorage.h>
 #include <HalTiltSensor.h>
+#include <I18n.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <WiFi.h>
@@ -23,11 +24,13 @@
 #include <ctime>
 
 #include "../../activities/util/KeyboardEntryActivity.h"
+#include "../../components/UITheme.h"
 #include "../../network/HttpDownloader.h"
 #include "../../util/PluginLocations.h"
 #include "../Shelf.h"
 #include "../link/LinkRadio.h"
 #include "../link/LinkSession.h"
+#include "../live/LiveEngine.h"
 #include "../player/PlayerName.h"
 #include "../ui/Toybox.h"
 #include "../ui/ToyboxFonts.h"
@@ -687,7 +690,7 @@ m3ApiRawFunction(host_net_is_connected) {
   m3ApiReturnType(int32_t);
   auto* app = hostOf(runtime);
   if (!app->manifest().permNetwork) m3ApiReturn(0);
-  m3ApiReturn(WiFi.status() == WL_CONNECTED ? 1 : 0);
+  m3ApiReturn(app->ensureWifi() ? 1 : 0);
 }
 
 m3ApiRawFunction(host_net_last_status) {
@@ -1022,8 +1025,28 @@ WasmAppActivity::WasmAppActivity(GfxRenderer& renderer, MappedInputManager& mapp
 
 WasmAppActivity::~WasmAppActivity() { teardownWasm(); }
 
+bool WasmAppActivity::ensureWifi() {
+  if (WiFi.status() == WL_CONNECTED) return true;
+  if (!wifiPolicy_.mayJoin(loopHasInput_, linkActive_, millis())) return false;
+
+  wifiLease_.reset();
+  GUI.drawPopup(renderer, tr(STR_CONNECTING_SAVED_WIFI));
+  requestUpdate();  // the popup is over the app's frame whatever the join does
+
+  std::string message;
+  wifiLease_ = makeUniqueNoThrow<live::engine::RadioLease>(message);
+  const bool connected = wifiLease_ && WiFi.status() == WL_CONNECTED;
+  wifiPolicy_.joinFinished(connected, millis());
+  if (!connected) {
+    wifiLease_.reset();
+    LOG_ERR(kLogTag, "[%s] Wi-Fi join failed: %s", manifest_.id.c_str(), message.c_str());
+  }
+  return connected;
+}
+
 int32_t WasmAppActivity::linkStart(const uint16_t gameId) {
   linkStop();
+  wifiLease_.reset();  // a match needs the radio off the router's channel
   linkRadio_ = makeUniqueNoThrow<linkplay::Radio>();
   linkSession_ = makeUniqueNoThrow<linkplay::Session>();
   if (!linkRadio_ || !linkSession_ || !linkRadio_->begin()) {
@@ -1267,6 +1290,7 @@ void WasmAppActivity::teardownWasm() {
     imuActive_ = false;
   }
   linkStop();
+  wifiLease_.reset();
   running_ = false;
   fnInit_ = nullptr;
   fnLoop_ = nullptr;
@@ -1337,7 +1361,9 @@ void WasmAppActivity::loop() {
     RenderLock lock((hasInput || hasTouch) ? RenderLock::Mode::Blocking : RenderLock::Mode::Try);
     if (!lock.ownsLock()) return;
 
+    loopHasInput_ = hasInput || hasTouch;
     const M3Result res = m3_CallV(fnLoop_, static_cast<uint32_t>(millis()));
+    loopHasInput_ = false;
     if (res) {
       setError("RUNTIME TRAP", res);
       requestUpdate();

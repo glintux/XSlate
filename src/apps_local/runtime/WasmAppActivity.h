@@ -6,6 +6,7 @@
 
 #include "../../activities/Activity.h"
 #include "../ui/ToyboxScreen.h"
+#include "AppWifiPolicy.h"
 #include "XAppManifest.h"
 
 struct M3Environment;
@@ -17,6 +18,10 @@ namespace linkplay {
 class Radio;
 class Session;
 }  // namespace linkplay
+
+namespace live::engine {
+class RadioLease;
+}  // namespace live::engine
 
 // Hosts a sandboxed WebAssembly (.wasm) game or app loaded from the SD card.
 class WasmAppActivity final : public Activity {
@@ -65,6 +70,11 @@ class WasmAppActivity final : public Activity {
   int32_t setImuEnabled(bool on);
   int32_t readImuAccelMg(int32_t out3[3]) const;
 
+  // True when Wi-Fi is up. On a pass with user input this first joins the saved
+  // network, blocking until it is up or the join times out; the radio goes back
+  // down when the app closes. Call with the RenderLock held.
+  bool ensureWifi();
+
  private:
   bool loadAndInitWasm();
   void teardownWasm();
@@ -91,6 +101,10 @@ class WasmAppActivity final : public Activity {
   bool linkActive_ = false;
   std::unique_ptr<linkplay::Radio> linkRadio_;
   std::unique_ptr<linkplay::Session> linkSession_;
+
+  bool loopHasInput_ = false;
+  xapp::WifiJoinPolicy wifiPolicy_;
+  std::unique_ptr<live::engine::RadioLease> wifiLease_;
 
   bool kbPendingOpen_ = false;
   bool kbOpen_ = false;
