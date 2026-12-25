@@ -110,3 +110,4 @@ site/wikipedia/mock/shards/
 dist/
 .pio/
 /.platformio
+.pio-cache/

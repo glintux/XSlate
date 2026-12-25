@@ -121,13 +121,17 @@ XSlate carries CrossPlay's **25 standalone games** and **8 productivity/referenc
 
 ---
 
-## 10. Upstream Fixes Captured (`CrossPlay v1.15.1–v1.16.1` + `CrossPoint 2.1.0rc / develop ced0c4466`)
+## 10. Upstream Fixes Captured (`CrossPlay v1.15.1–v1.16.5` + `CrossPoint 2.1.0rc / develop ced0c4466`)
 
 XSlate selectively ported upstream reliability, memory, rendering, and hardware fixes without disturbing the features above:
 
 - **CrossPoint `2.1.0rc` + `develop` (`ced0c4466`)**:
   - Built-in font table shrinking (`#4609`) freeing ~845 KB Flash on X4 Pro & EEGO A4, PSRAM fast full-text AA (`#4601`, paired with Darker Text remapping), EPUB `@font-face` (`#3934`), Custom UI Font (`#4563`), per-family SD font fallbacks (`#4664`), common CJK/symbol interval presets (`#4663`), dynamic TTF prefix cache (`#4583`), and TTF idle prewarming (`#4661`).
   - WebUI plugin navigation (`#4479`), Lyra Home progress (`#4549`), compact Home header alignment (`#4551`/`#4568`), wolfSSL TLS record reservation & range fix (`#4576`), open EPUB archive & dir handle reuse (`#4619`/`#4603`), faster blank-screen sleep transition (`#4620`), shaded box & 4-bit BMP fixes (`#4587`/`#4580`), TOC soft-hyphen strip (`#4659`), and EPUB optimizer embedded-font retention (`#4666`).
+- **CrossPlay `v1.16.2`–`v1.16.5`**:
+  - Instapaper reader settings, reading-position resume and queue UX (`#369`); Wikipedia **CLEAR** for recent articles and xkcd download progress (`#374`); Wikipedia read buffer allocated from internal DRAM on demand (`#364`).
+  - Not taken: Sketchpad (`#375`), which suits an SD-card app better than a built-in but needs drag input that `xslate_v1` does not expose yet;
+    and CrossPlay's EEGO A4 build environment, `docs/eego.md` and SDK pin, because XSlate carries its own EEGO support and VCOM work.
 - **Networking & OPDS (`#4487`, `#4362`, `2c0671e4`, `76dbc1a3`)**:
   - Unified `HttpDownloader` door (`openRequest`, `applyCommonClientSetup` keeping `XSlate-ESP32-` UA, `closeRequest`, `AbortPoll`), `www-authenticate` capture + redirect detection, 2-attempt 401 auth retry while preserving `heap_caps_malloc_extmem_enable(64)` for Expat in PSRAM, verified by `host-tests/httpdoor/`.
   - `src/apps_local/ClockFloor.{h,cpp}` build-date clock floor across Wi-Fi/NTP sync and daily/time apps, verified by `host-tests/clockfloor/`.

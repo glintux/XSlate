@@ -203,21 +203,30 @@ std::vector<const Article*> visible(const std::vector<Article>& articles) {
 }
 
 uint32_t maxTopLine(const uint32_t visibleLines, const uint32_t lineCount) {
-  return lineCount > visibleLines ? lineCount - visibleLines : 0;
+  if (visibleLines == 0 || lineCount <= visibleLines) return 0;
+  return ((lineCount - 1) / visibleLines) * visibleLines;
 }
 
 uint32_t turnedTopLine(const uint32_t topLine, const uint32_t visibleLines, const uint32_t lineCount, const int delta) {
-  if (visibleLines == 0) return topLine;
-  const uint32_t ceiling = maxTopLine(visibleLines, lineCount);
-  if (delta > 0) return topLine + visibleLines > ceiling ? ceiling : topLine + visibleLines;
-  return topLine > visibleLines ? topLine - visibleLines : 0;
+  if (visibleLines == 0 || lineCount == 0 || delta == 0) return topLine;
+  if (delta > 0) {
+    if (topLine + visibleLines >= lineCount) return topLine;
+    const uint32_t step = static_cast<uint32_t>(delta) * visibleLines;
+    if (step >= lineCount - topLine) return maxTopLine(visibleLines, lineCount);
+    return topLine + step;
+  }
+  const uint32_t step = static_cast<uint32_t>(-delta) * visibleLines;
+  return topLine > step ? topLine - step : 0;
 }
 
 uint32_t topLineFor(const float progress, const uint32_t visibleLines, const uint32_t lineCount) {
   if (!(progress > 0.0f) || lineCount == 0 || visibleLines == 0) return 0;
   const uint32_t ceiling = maxTopLine(visibleLines, lineCount);
   const float clamped = progress > 1.0f ? 1.0f : progress;
-  const uint32_t wanted = static_cast<uint32_t>(clamped * static_cast<float>(lineCount));
+  // Round to nearest line rather than truncating: progress is serialized at 4
+  // decimal places (%.4f), so values that round down by <0.00005 would
+  // otherwise multiply to (topLine - 0.01) and reopen one line early.
+  const uint32_t wanted = static_cast<uint32_t>(clamped * static_cast<float>(lineCount) + 0.5f);
   return wanted > ceiling ? ceiling : wanted;
 }
 
@@ -225,6 +234,12 @@ float progressFor(const uint32_t topLine, const uint32_t visibleLines, const uin
   if (lineCount == 0) return 0.0f;
   if (topLine + visibleLines >= lineCount) return 1.0f;
   return static_cast<float>(topLine) / static_cast<float>(lineCount);
+}
+
+bool positionWorthSaving(const float saved, const float shown, const bool pageTurned) {
+  if (!pageTurned) return shown >= 1.0f && saved < 1.0f;
+  const float moved = shown > saved ? shown - saved : saved - shown;
+  return moved > 0.0005f;
 }
 
 Pages pagesFor(const uint32_t topLine, const uint32_t visibleLines, const uint32_t lineCount) {

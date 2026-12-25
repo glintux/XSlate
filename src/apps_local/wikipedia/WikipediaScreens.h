@@ -32,6 +32,7 @@ enum : fui::ActionId {
   ActionField = 13,     // the field itself: raises the keyboard where it is hidden
   ActionMore = 14,      // the contents list's next window
   ActionPrevious = 15,  // the article band's way back: the previous article, or the search
+  ActionClearRecent = 18,  // the RECENT caption's CLEAR: empties the trail
 };
 
 constexpr int kMaxResults = 8;

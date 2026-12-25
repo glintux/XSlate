@@ -221,6 +221,10 @@ ALLOWED_EXACT = {
         "the hostname fallback inside the discovery reply on the next line",
     ("src/util/FirmwareIdentity.h", '"crosspoint"'):
         "the plugin-system family catalogs match firmware against; a protocol value, never shown",
+    # Word of mouth quotes people verbatim. This owner names upstream to say
+    # what CrossPlay adds to it; rewording a quote is not ours to do.
+    ("site/index.html", "<blockquote>&ldquo;It's basically crosspoint with tons of games &amp; apps!&rdquo;</blockquote>"):
+        "a Sticky owner's own words, quoted on the site",
 }
 
 # Translation keys naming something upstream publishes, so the words stay
