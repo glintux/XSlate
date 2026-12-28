@@ -2527,7 +2527,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     if (absoluteImageGrayscale || BoardConfig::isEegoA4()) renderStatusBar();
   };
 
-  if (pageHasImagesNeedingDecode) {
+  if (pageHasImagesNeedingDecode && !BoardConfig::isPicco()) {
     page->renderWithImagePlaceholders(renderer, fontId, orientedMarginLeft, orientedMarginTop, guideDots);
     renderStatusBar();
     renderer.displayBuffer(HalDisplay::FAST_REFRESH);
@@ -2537,6 +2537,10 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   [[maybe_unused]] const bool drewClippingHighlights =
       drawClippingHighlights(*page, fontId, orientedMarginTop, orientedMarginLeft);
   page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop, guideDots);
+  if (SETTINGS.readingGuidelinesEnabled) {
+    const int bodyWidth = renderer.getScreenWidth() - orientedMarginLeft - orientedMarginRight - 2 * SETTINGS.screenMargin;
+    page->renderGuidelines(renderer, fontId, orientedMarginLeft + SETTINGS.screenMargin, orientedMarginTop, bodyWidth);
+  }
   renderStatusBar();
   const auto tBwRender = millis();
 

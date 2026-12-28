@@ -309,6 +309,23 @@ void Page::render(GfxRenderer& renderer, const int fontId, const int xOffset, co
       guideDots);
 }
 
+void Page::renderGuidelines(GfxRenderer& renderer, const int fontId, const int lineX, const int yOffset,
+                            const int bodyWidth) const {
+  if (bodyWidth <= 0) return;
+  for (const auto& element : elements) {
+    if (element->getTag() != TAG_PageLine) continue;
+    const auto& line = static_cast<const PageLine&>(*element);
+    const auto& tb = line.getTextBlock();
+    const int dy = tb.guidelineOffset(renderer, fontId);
+    if (dy <= 0) continue;
+    const int lineY = yOffset + line.yPos + dy;
+    // Dotted 1px line for crisp low-distraction e-ink legibility
+    for (int px = lineX; px < lineX + bodyWidth; px += 2) {
+      renderer.drawPixel(px, lineY, true);
+    }
+  }
+}
+
 void Page::renderImages(GfxRenderer& renderer, const int fontId, const int xOffset, const int yOffset) const {
   renderFilteredPageElements(elements, renderer, fontId, xOffset, yOffset,
                              [](const PageElement& element) { return element.getTag() == TAG_PageImage; });

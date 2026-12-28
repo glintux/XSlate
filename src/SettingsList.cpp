@@ -114,6 +114,9 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   emit(SettingInfo::Toggle(StrId::STR_FOCUS_READING, &CrossPointSettings::focusReadingEnabled, "focusReadingEnabled",
                            StrId::STR_CAT_READER)
            .withTextSettings());
+  emit(SettingInfo::Toggle(StrId::STR_READING_GUIDELINES, &CrossPointSettings::readingGuidelinesEnabled,
+                           "readingGuidelinesEnabled", StrId::STR_CAT_READER)
+           .withTextSettings());
   emit(SettingInfo::Toggle(StrId::STR_GUIDE_DOTS, &CrossPointSettings::guideDotsEnabled, "guideDotsEnabled",
                            StrId::STR_CAT_READER));
   emit(SettingInfo::Toggle(StrId::STR_FORCE_PARAGRAPH_INDENT, &CrossPointSettings::forceParagraphIndent,

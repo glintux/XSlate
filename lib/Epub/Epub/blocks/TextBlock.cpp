@@ -7,6 +7,7 @@
 #include <Memory.h>
 #include <MemoryManager.h>
 #include <Serialization.h>
+#include <Utf8.h>
 
 #include <cstring>
 #include <string_view>
@@ -188,6 +189,25 @@ int TextBlock::extraAscent(const GfxRenderer& renderer, const int sectionFontId)
   if (!wordFontData) return 0;
   return lineAscent(renderer, sectionFontId) -
          renderer.getFontAscenderSize(renderFontId(renderer, blockFontId(sectionFontId), sectionFontId));
+}
+
+int TextBlock::guidelineOffset(const GfxRenderer& renderer, const int sectionFontId) const {
+  if (numWords == 0) return 0;
+  bool anyVisible = false;
+  for (uint16_t i = 0; i < numWords; ++i) {
+    const auto* cursor = reinterpret_cast<const unsigned char*>(wordText(i));
+    while (const uint32_t cp = utf8NextCodepoint(&cursor)) {
+      if (cp != ' ' && cp != 0x3000 && (cp < 0x2000 || cp > 0x200A)) {
+        anyVisible = true;
+        break;
+      }
+    }
+    if (anyVisible) break;
+  }
+  if (!anyVisible) return 0;
+  const int ascent = lineAscent(renderer, sectionFontId);
+  const int fontId = renderFontId(renderer, blockFontId(sectionFontId), sectionFontId);
+  return ascent + renderer.getLineHeight(fontId, 0.25f);
 }
 
 void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, const int x, const int y,

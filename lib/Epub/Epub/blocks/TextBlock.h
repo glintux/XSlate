@@ -122,6 +122,7 @@ class TextBlock final : public Block {
   int wordYOffset(const GfxRenderer& renderer, int sectionFontId, uint16_t i) const;
   // Extra height the line needs beyond its block font for taller words.
   int extraAscent(const GfxRenderer& renderer, int sectionFontId) const;
+  int guidelineOffset(const GfxRenderer& renderer, int sectionFontId) const;
   bool isEmpty() override { return numWords == 0; }
   bool valid() const { return isValid; }
   uint16_t wordCount() const { return numWords; }
