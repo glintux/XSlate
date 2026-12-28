@@ -118,8 +118,10 @@ clang++ --target=wasm32 -nostdlib -fno-builtin -Os -std=c++17 -fno-exceptions -f
 | **Fonts & Metrics** | `gfx_text_w(font, str)`, `gfx_draw_caps_centered(font, x, y, h, str, black)`, `gfx_font_metric(font, metric)` (`TILE=0`, `UI=1`, `LARGE=2`, `HUGE=3`) |
 | **Input** | `input_was_pressed(btn)`, `input_was_released(btn)`, `input_is_pressed(btn)`, `input_was_touch_down(&x,&y)`, `input_was_tapped(&x,&y)`, `input_swallow_touch()` |
 | **Storage** (`"storage"`) | `fs_read(name, buf, cap)`, `fs_write(name, buf, len)` *(jailed to `/.crosspoint/app-data/<id>/`, max 64 KB/file)* |
-| **Network** (`"network"`) | `net_is_connected()`, `net_last_status()`, `net_http_get(url, out_buf, cap)` *(streams up to 32 KB over HTTPS/HTTP into guest memory)* |
+| **Network** (`"network"`) | `net_is_connected()` *(on a tap or button press, joins the saved Wi-Fi network first; see below)*, `net_last_status()`, `net_http_get(url, out_buf, cap)` *(streams up to 32 KB over HTTPS/HTTP into guest memory)* |
 | **System** | `sys_millis()`, `sys_seed()`, `sys_is_eego_a4()`, `sys_request_update()`, `sys_prevent_sleep(on)`, `sys_leave()`, `sys_log(msg)` |
+
+**Wi-Fi on demand:** the radio is normally off. When `app_loop()` calls `net_is_connected()` on a pass with a tap or button press, XSlate shows a "Connecting" popup, joins the last used saved network (up to 12 seconds) and turns Wi-Fi off again when the app closes. Call it when the user asks for something online, then start the download if it returns `1`. From `app_init()`, `app_render()` or a pass without input it only reports the current state. After a failed join it returns `0` straight away for 30 seconds.
 
 ---
 
