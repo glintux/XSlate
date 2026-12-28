@@ -214,4 +214,19 @@ class Page {
     }
     return found;
   }
+
+  // Returns the cached .pxc path of the first valid image on this page, or empty.
+  std::string firstImagePxcPath() const {
+    for (const auto& el : elements) {
+      if (el->getTag() == TAG_PageImage) {
+        const auto& img = static_cast<const PageImage&>(*el).getImageBlock();
+        if (img.hasValidCache()) {
+          const std::string& p = img.getImagePath();
+          const size_t dot = p.rfind('.');
+          return (dot != std::string::npos ? p.substr(0, dot) : p) + ".pxc";
+        }
+      }
+    }
+    return {};
+  }
 };

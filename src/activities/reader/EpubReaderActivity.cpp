@@ -26,7 +26,10 @@
 
 #include "../../util/BookmarkFile.h"
 #include "BookFontSystem.h"
+#include "BookSearchActivity.h"
 #include "BookStatsActivity.h"
+#include "ImageZoomActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "BookmarkEntry.h"
 #include "ChapterBuildGate.h"
 #include "ClipSelectionActivity.h"
@@ -397,7 +400,8 @@ void EpubReaderActivity::openReaderMenu() {
       std::make_unique<EpubReaderMenuActivity>(renderer, mappedInput, epub->getTitle(), position.displayPage(),
                                                position.totalPages, bookProgressPercent, SETTINGS.orientation,
                                                !currentPageFootnotes.empty(), !cachedBookmarks.empty(),
-                                               CLIPPINGS.hasClippings(), selectedMenuAction, bookSettings.enabled),
+                                               CLIPPINGS.hasClippings(), selectedMenuAction, bookSettings.enabled,
+                                               !currentPageImagePxcPath.empty()),
       [this](const ActivityResult& result) {
         const auto& menu = std::get<MenuResult>(result.data);
 
@@ -1608,6 +1612,35 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       openCompanionMenu({}, /*renderImmediately=*/false);
       break;
     }
+    case EpubReaderMenuActivity::MenuAction::SEARCH_IN_BOOK: {
+      if (!epub) break;
+      startActivityForResult(
+          std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH_IN_BOOK), "", 64,
+                                                  InputType::Text),
+          [this, progressChangeResultHandler](const ActivityResult& kbResult) {
+            if (kbResult.isCancelled) {
+              requestUpdate();
+              return;
+            }
+            const std::string q = std::get<KeyboardResult>(kbResult.data).text;
+            if (q.empty()) {
+              requestUpdate();
+              return;
+            }
+            startActivityForResult(
+                std::make_unique<BookSearchActivity>(renderer, mappedInput, epub, q),
+                progressChangeResultHandler);
+          });
+      break;
+    }
+    case EpubReaderMenuActivity::MenuAction::ZOOM_IMAGE: {
+      if (!currentPageImagePxcPath.empty()) {
+        startActivityForResult(
+            std::make_unique<ImageZoomActivity>(renderer, mappedInput, currentPageImagePxcPath),
+            [this](const ActivityResult&) { requestUpdate(); });
+      }
+      break;
+    }
   }
 }
 
@@ -2267,6 +2300,7 @@ void EpubReaderActivity::renderBook() {
     currentPageVisibleOffset = p->visibleTextOffset;
     currentPageFootnotes = std::move(p->footnotes);
     currentPageLinks = std::move(p->links);
+    currentPageImagePxcPath = p->firstImagePxcPath();
     currentPageLinkMarginLeft = orientedMarginLeft;
     currentPageLinkMarginTop = orientedMarginTop;
 

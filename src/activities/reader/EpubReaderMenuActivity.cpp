@@ -22,7 +22,7 @@ EpubReaderMenuActivity::EpubReaderMenuActivity(GfxRenderer& renderer, MappedInpu
                                                const int bookProgressPercent, const uint8_t currentOrientation,
                                                const bool hasFootnotes, const bool hasBookmarks,
                                                const bool hasClippings, MenuAction& selectedAction,
-                                               const bool hasCustomBookSettings)
+                                               const bool hasCustomBookSettings, const bool hasPageImage)
     : UiListActivity("EpubReaderMenu", renderer, mappedInput),
       selectedAction(selectedAction),
       title(title),
@@ -30,7 +30,7 @@ EpubReaderMenuActivity::EpubReaderMenuActivity(GfxRenderer& renderer, MappedInpu
       currentPage(currentPage),
       totalPages(totalPages),
       bookProgressPercent(bookProgressPercent) {
-  buildMenuItems(menuItems, hasFootnotes, hasBookmarks, hasClippings, hasCustomBookSettings);
+  buildMenuItems(menuItems, hasFootnotes, hasBookmarks, hasClippings, hasCustomBookSettings, hasPageImage);
   buildMenuRowItems();
 }
 
@@ -66,10 +66,14 @@ void EpubReaderMenuActivity::buildMenuRowItems() {
 
 void EpubReaderMenuActivity::buildMenuItems(std::vector<MenuItem>& items, const bool hasFootnotes,
                                             const bool hasBookmarks, const bool hasClippings,
-                                            const bool hasCustomBookSettings) {
+                                            const bool hasCustomBookSettings, const bool hasPageImage) {
   items.clear();
   items.reserve(MAX_MENU_ITEMS);
   items.push_back({MenuAction::SELECT_CHAPTER, StrId::STR_SELECT_CHAPTER});
+  items.push_back({MenuAction::SEARCH_IN_BOOK, StrId::STR_SEARCH_IN_BOOK});
+  if (hasPageImage) {
+    items.push_back({MenuAction::ZOOM_IMAGE, StrId::STR_ZOOM_IMAGE});
+  }
   if (hasFootnotes) {
     items.push_back({MenuAction::FOOTNOTES, StrId::STR_FOOTNOTES});
   }
