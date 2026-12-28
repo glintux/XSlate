@@ -7,6 +7,7 @@
 
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
+#include "fontIds.h"
 
 namespace fui = freeink::ui;
 
@@ -15,7 +16,7 @@ BookSearchActivity::BookSearchActivity(GfxRenderer& renderer, MappedInputManager
     : UiListActivity("BookSearch", renderer, mappedInput), epub_(std::move(epub)), query_(std::move(query)) {
   titleBuf_ = "Search: " + query_;
   totalSpines_ = epub_ ? epub_->getSpineItemsCount() : 0;
-  scanning_ = (totalSpines_ > 0 && !query_.empty());
+  scanning_ = (totalSpines_ > 0 && scanner_.setQuery(query_));
 }
 
 void BookSearchActivity::onEnter() {
@@ -25,7 +26,7 @@ void BookSearchActivity::onEnter() {
 
 void BookSearchActivity::scanNextChapter() {
   if (!scanning_ || !epub_) return;
-  if (nextSpine_ >= totalSpines_ || results_.size() >= BookTextScanner::MAX_HITS) {
+  if (nextSpine_ >= totalSpines_ || scanner_.limitReached()) {
     scanning_ = false;
     rebuildRowItems();
     requestUpdate();
@@ -34,17 +35,22 @@ void BookSearchActivity::scanNextChapter() {
 
   const auto spine = epub_->getSpineItem(nextSpine_);
   if (!spine.href.empty()) {
+    const size_t prevCount = scanner_.hits.size();
     const int tocIdx = epub_->getTocIndexForSpineIndex(nextSpine_);
-    const float bookPct =
+    const float spineFallbackPct =
         totalSpines_ > 0 ? (static_cast<float>(nextSpine_) * 100.0f / static_cast<float>(totalSpines_)) : 0.0f;
-    BookTextScanner scanner(query_, static_cast<uint16_t>(nextSpine_), static_cast<int16_t>(tocIdx), bookPct, results_);
-    if (scanner.ready()) {
-      epub_->readItemContentsToStream(spine.href, scanner, 1024);
-      scanner.finish();
+    scanner_.beginChapter(static_cast<uint16_t>(nextSpine_));
+    epub_->readItemContentsToStream(spine.href, scanner_, 1024, true);
+    scanner_.endChapter();
+    for (size_t i = prevCount; i < scanner_.hits.size(); ++i) {
+      auto& hit = scanner_.hits[i];
+      hit.tocIndex = static_cast<int16_t>(tocIdx);
+      const float pct = epub_->calculateProgress(hit.spineIndex, hit.chapterProgress) * 100.0f;
+      hit.bookPercent = static_cast<uint8_t>(pct > 0.0f ? (pct > 100.0f ? 100.0f : pct) : spineFallbackPct);
     }
   }
   ++nextSpine_;
-  if (nextSpine_ >= totalSpines_ || results_.size() >= BookTextScanner::MAX_HITS) {
+  if (nextSpine_ >= totalSpines_ || scanner_.limitReached()) {
     scanning_ = false;
   }
   rebuildRowItems();
@@ -55,12 +61,12 @@ void BookSearchActivity::rebuildRowItems() {
   rowLabels_.clear();
   rowValues_.clear();
   rowItems_.clear();
-  rowLabels_.reserve(results_.size());
-  rowValues_.reserve(results_.size());
-  rowItems_.reserve(results_.size());
+  rowLabels_.reserve(scanner_.hits.size());
+  rowValues_.reserve(scanner_.hits.size());
+  rowItems_.reserve(scanner_.hits.size());
 
-  for (size_t i = 0; i < results_.size(); ++i) {
-    const auto& hit = results_[i];
+  for (size_t i = 0; i < scanner_.hits.size(); ++i) {
+    const auto& hit = scanner_.hits[i];
     rowLabels_.emplace_back(hit.snippet);
     char vbuf[24];
     std::snprintf(vbuf, sizeof(vbuf), "%u%%", static_cast<unsigned>(hit.bookPercent));
@@ -87,17 +93,17 @@ void BookSearchActivity::loop() {
 }
 
 void BookSearchActivity::buildScreen(UiScreen& screen) {
-  if (results_.empty()) return;
+  if (scanner_.hits.empty()) return;
   fui::ListProps props{};
   props.items = rowItems_.data();
-  props.itemCount = static_cast<int>(rowItems_.size());
+  props.count = static_cast<uint16_t>(rowItems_.size());
   props.action = ACTION_ROW;
   syncListViewport(screen, props);
   screen.list(props);
 }
 
 void BookSearchActivity::render(RenderLock&& lock) {
-  if (!results_.empty()) {
+  if (!scanner_.hits.empty()) {
     UiListActivity::render(std::move(lock));
     return;
   }
@@ -116,9 +122,9 @@ void BookSearchActivity::render(RenderLock&& lock) {
 }
 
 void BookSearchActivity::activateIndex(const int index) {
-  if (index < 0 || index >= static_cast<int>(results_.size())) return;
+  if (index < 0 || index >= static_cast<int>(scanner_.hits.size())) return;
   app.clearTapFlash();
-  const auto& hit = results_[index];
+  const auto& hit = scanner_.hits[index];
   ProgressChangeResult res{};
   res.spineIndex = hit.spineIndex;
   res.percentage = hit.chapterProgress;
@@ -135,7 +141,7 @@ void BookSearchActivity::onBackButton() {
 }
 
 void BookSearchActivity::drawFooter() {
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), results_.empty() ? "" : tr(STR_SELECT),
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), scanner_.hits.empty() ? "" : tr(STR_SELECT),
                                             tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }

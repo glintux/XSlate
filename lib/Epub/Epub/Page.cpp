@@ -315,8 +315,9 @@ void Page::renderGuidelines(GfxRenderer& renderer, const int fontId, const int l
   for (const auto& element : elements) {
     if (element->getTag() != TAG_PageLine) continue;
     const auto& line = static_cast<const PageLine&>(*element);
-    const auto& tb = line.getTextBlock();
-    const int dy = tb.guidelineOffset(renderer, fontId);
+    const auto* tb = line.getBlock();
+    if (!tb) continue;
+    const int dy = tb->guidelineOffset(renderer, fontId);
     if (dy <= 0) continue;
     const int lineY = yOffset + line.yPos + dy;
     // Dotted 1px line for crisp low-distraction e-ink legibility

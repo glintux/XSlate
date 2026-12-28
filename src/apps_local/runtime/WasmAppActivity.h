@@ -71,6 +71,9 @@ class WasmAppActivity final : public Activity {
   int32_t setImuEnabled(bool on);
   int32_t readImuAccelMg(int32_t out3[3]) const;
 
+  // Touch sample ring buffer consumer invoked by host_input_pop_touch_sample.
+  bool popTouchSample(int32_t& x, int32_t& y, int32_t& flags);
+
   // True when Wi-Fi is up. On a pass with user input this first joins the saved
   // network, blocking until it is up or the join times out; the radio goes back
   // down when the app closes. Call with the RenderLock held.
@@ -85,7 +88,6 @@ class WasmAppActivity final : public Activity {
   };
   static constexpr uint8_t kTouchRingCap = 64;
   void pushTouchSample(int16_t x, int16_t y, uint8_t flags);
-  bool popTouchSample(int32_t& x, int32_t& y, int32_t& flags);
 
   bool loadAndInitWasm();
   void teardownWasm();

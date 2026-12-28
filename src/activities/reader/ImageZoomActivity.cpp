@@ -10,6 +10,7 @@
 
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
+#include "fontIds.h"
 
 namespace {
 constexpr int kZoomSteps[] = {100, 150, 200, 300};

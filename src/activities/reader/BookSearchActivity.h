@@ -23,7 +23,7 @@ class BookSearchActivity final : public UiListActivity {
   void render(RenderLock&& lock) override;
 
  private:
-  int listCount() const override { return static_cast<int>(results_.size()); }
+  int listCount() const override { return static_cast<int>(scanner_.hits.size()); }
   void buildScreen(UiScreen& screen) override;
   void activateIndex(int index) override;
   void onBackButton() override;
@@ -36,7 +36,7 @@ class BookSearchActivity final : public UiListActivity {
   std::shared_ptr<Epub> epub_;
   std::string query_;
   std::string titleBuf_;
-  BookTextScanner::Results results_;
+  BookTextScanner scanner_;
   std::vector<freeink::ui::ListItem> rowItems_;
   std::vector<std::string> rowLabels_;
   std::vector<std::string> rowValues_;
