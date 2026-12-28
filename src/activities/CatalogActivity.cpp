@@ -189,7 +189,10 @@ HttpDownloader::DownloadError CatalogActivity::downloadFile(const std::string& u
   // a multi-MB file; release them up front (they repopulate on demand) and
   // refuse to start below the floor. A doomed transfer otherwise dies
   // mid-stream with MEMORY_E, or abort()s on an interior allocation.
-  if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
+  if (auto* fcm = renderer.getFontCacheManager()) {
+    RenderLock lock;  // the last progress repaint may still be drawing with these caches
+    fcm->releaseSdFontCaches();
+  }
   if (!HttpDownloader::hasHeapFloor(url)) {
     LOG_ERR("CAT", "Low heap for download (%u free, %u max block)", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
     return HttpDownloader::HTTP_ERROR;

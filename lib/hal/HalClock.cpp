@@ -9,6 +9,10 @@
 HalClock halClock;  // Singleton instance
 
 void HalClock::begin() {
+  // The first clock read allocates ESP-IDF's time locks and never frees them. Do it here, before
+  // the heap fills, so they do not split the largest free block later when a book opens.
+  time_t warm = time(nullptr);
+  localtime(&warm);
   _available = _sdkRtc.begin();
   LOG_INF("CLK", _available ? "SDK RTC found" : "RTC not found");
 

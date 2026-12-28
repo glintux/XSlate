@@ -332,6 +332,14 @@ void Epub::discoverCssFilesFromZip(ZipFile* sharedZip) {
   }
 }
 
+// Only indexing reads these. If they stay allocated while the book is open, they split the largest
+// free heap block. Swap, because clear() keeps the buffer.
+void Epub::releaseIndexingLists() {
+  std::vector<std::string>().swap(cssFiles);
+  std::string().swap(tocNcxItem);
+  std::string().swap(tocNavItem);
+}
+
 CssParser::ParseResult Epub::parseCssFiles(const CssParser::CacheStatus existingCacheStatus) const {
   // Maximum CSS file size we'll attempt to parse (uncompressed)
   // Larger files risk memory exhaustion on ESP32
@@ -608,6 +616,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
     // resident pins tens of KB for the whole reading session (more on warm resume into
     // an already-cached chapter, where createSectionFile never runs to clear it).
     cssParser->clear();
+    releaseIndexingLists();
     LOG_DBG("EBP", "Loaded ePub: %s", filepath.c_str());
     return true;
   }
@@ -715,6 +724,8 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
       Storage.removeDir((cachePath + "/sections").c_str());
     }
   }
+
+  releaseIndexingLists();
 
   // Reload the cache from disk so it's in the correct state
   bookMetadataCache = makeUniqueNoThrow<BookMetadataCache>(cachePath);
