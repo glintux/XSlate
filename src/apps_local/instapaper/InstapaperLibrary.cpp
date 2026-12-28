@@ -4,6 +4,8 @@
 #include <HalStorage.h>
 #include <Logging.h>
 
+#include <cstdlib>
+
 namespace instapaper {
 namespace {
 
@@ -15,19 +17,22 @@ namespace {
 constexpr const char* kDir = "/.crosspoint/instapaper";
 constexpr const char* kIndex = "/.crosspoint/instapaper/index.tsv";
 constexpr const char* kBridge = "/.crosspoint/instapaper/.bridge";
+constexpr const char* kResume = "/.crosspoint/instapaper/.resume";
 constexpr const char* kTag = "INSTA";
 
 bool readWholeFile(const char* path, std::string& out) {
   HalFile file;
   if (!Storage.openFileForRead(kTag, path, file)) return false;
   out.clear();
+  const size_t fileSize = file.size();
+  if (fileSize > 0) out.reserve(fileSize);
   char buffer[1024];
   int n = 0;
   while ((n = file.read(reinterpret_cast<uint8_t*>(buffer), sizeof(buffer))) > 0) {
     out.append(buffer, static_cast<size_t>(n));
   }
   file.close();
-  return true;
+  return n >= 0 && out.size() == fileSize;
 }
 
 bool writeWholeFile(const char* path, const std::string& text) {
@@ -63,18 +68,43 @@ std::string Library::pathFor(const int64_t id) const { return std::string(kDir) 
 
 std::string Library::partPathFor(const int64_t id) const { return pathFor(id) + ".part"; }
 
-void Library::load() {
-  if (loaded_) return;
-  loaded_ = true;
-  std::string text;
-  if (!readWholeFile(kIndex, text)) return;  // nothing synced yet is not an error
-  if (!parseIndex(text, articles_)) {
-    LOG_ERR(kTag, "the index is not in our format; leaving it alone");
+bool Library::load() {
+  if (loaded_) return true;
+  if (!Storage.ready()) {
+    LOG_ERR(kTag, "storage not ready; refusing to read index");
+    return false;
+  }
+  if (!Storage.exists(kIndex)) {
+    if (hadIndex_) {
+      LOG_ERR(kTag, "%s vanished; refusing to treat as empty", kIndex);
+      return false;
+    }
     articles_.clear();
-    return;
+    loaded_ = true;
+    return true;
+  }
+  std::string text;
+  if (!readWholeFile(kIndex, text)) {
+    LOG_ERR(kTag, "cannot read %s", kIndex);
+    return false;
+  }
+  // Read whole and still not ours: no retry will change that, so start empty
+  // and let the next sync rebuild the list from the account.
+  if (!parseIndex(text, articles_)) {
+    LOG_ERR(kTag, "the index is not in our format; the next sync rebuilds it");
+    articles_.clear();
   }
   sortForQueue(articles_);
+  loaded_ = true;
+  hadIndex_ = true;
   LOG_INF(kTag, "queue: %d articles", static_cast<int>(articles_.size()));
+  return true;
+}
+
+void Library::unload() {
+  articles_.clear();
+  articles_.shrink_to_fit();
+  loaded_ = false;
 }
 
 Article* Library::find(const int64_t id) {
@@ -85,8 +115,14 @@ Article* Library::find(const int64_t id) {
 }
 
 bool Library::saveIndex() {
+  if (!loaded_) {
+    LOG_ERR(kTag, "refusing to save unloaded index");
+    return false;
+  }
   Storage.ensureDirectoryExists(kDir);
-  return writeAtomically(kIndex, serializeIndex(articles_));
+  if (!writeAtomically(kIndex, serializeIndex(articles_))) return false;
+  hadIndex_ = true;
+  return true;
 }
 
 bool Library::readArticle(const int64_t id, std::string& out) const { return readWholeFile(pathFor(id).c_str(), out); }
@@ -136,6 +172,7 @@ bool Library::loadBridgeState(BridgeState& out) const {
   out.token = doc["token"] | "";
   out.lastSyncAt = doc["lastSyncAt"] | static_cast<int64_t>(0);
   out.user = doc["user"] | "";
+  out.oldestFirst = doc["oldestFirst"] | false;
   out.paired = !out.token.empty();
   return out.paired;
 }
@@ -146,12 +183,29 @@ bool Library::saveBridgeState(const BridgeState& state) const {
   doc["token"] = state.token;
   if (state.lastSyncAt > 0) doc["lastSyncAt"] = state.lastSyncAt;
   if (!state.user.empty()) doc["user"] = state.user;
+  if (state.oldestFirst) doc["oldestFirst"] = true;
   std::string raw;
   serializeJson(doc, raw);
   return writeAtomically(kBridge, raw);
 }
 
 void Library::clearBridgeState() const { Storage.remove(kBridge); }
+
+int64_t Library::loadResumeId() const {
+  std::string raw;
+  if (!readWholeFile(kResume, raw) || raw.empty()) return 0;
+  const int64_t id = static_cast<int64_t>(std::strtoll(raw.c_str(), nullptr, 10));
+  return id > 0 ? id : 0;
+}
+
+void Library::saveResumeId(const int64_t id) const {
+  if (id <= 0) {
+    Storage.remove(kResume);
+    return;
+  }
+  Storage.ensureDirectoryExists(kDir);
+  writeAtomically(kResume, std::to_string(static_cast<long long>(id)) + "\n");
+}
 
 void Library::wipeAccount() {
   load();  // populate articles_ so every downloaded file can be named and removed
@@ -161,6 +215,7 @@ void Library::wipeAccount() {
   }
   Storage.remove(kIndex);
   Storage.remove(kBridge);
+  Storage.remove(kResume);
   // Sweep the directory itself last, taking any orphaned .part a cancelled
   // download left behind, so the card carries no trace of the account.
   Storage.removeDir(kDir);
@@ -168,6 +223,7 @@ void Library::wipeAccount() {
   // Authoritative-empty: the files are gone, so a later load() must not try to
   // read them back. loaded_ stays true precisely so it does not.
   loaded_ = true;
+  hadIndex_ = false;
 }
 
 }  // namespace instapaper

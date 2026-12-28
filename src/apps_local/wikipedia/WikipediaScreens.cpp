@@ -285,7 +285,16 @@ int16_t drawPartsRow(toybox::Screen& screen, const SearchModel& model, const int
 int16_t drawRecent(toybox::Screen& screen, const SearchModel& model, int16_t y, const int16_t bottom) {
   if (model.recentCount == 0 || y + kCaptionHeight + kRowMin > bottom) return y;
   const fui::Rect body = screen.body();
-  drawCaption(screen, fui::Rect{body.x, y, body.width, kCaptionHeight}, "RECENT");
+  const fui::Rect caption{body.x, y, body.width, kCaptionHeight};
+  drawCaption(screen, caption, "RECENT");
+  // CLEAR at the caption's other end. Its target reaches up into the gap
+  // above, so it is a thumb tall without covering the first row.
+  const fui::Rect clear{static_cast<int16_t>(caption.right() - kMargin - 120), caption.y, 120, kCaptionHeight};
+  drawLabel(screen, clear, "CLEAR", toybox::kSmallFont, fui::TextAlign::Right, toybox::kButtonCut);
+  screen.frame().hit(
+      fui::Rect{static_cast<int16_t>(clear.x - kMargin), static_cast<int16_t>(caption.y - 16),
+                static_cast<int16_t>(clear.width + kMargin * 2), static_cast<int16_t>(kCaptionHeight + 16)},
+      ActionClearRecent);
   y = static_cast<int16_t>(y + kCaptionHeight);
   // Divided, not underlined: a rule goes between two rows, never under the
   // last, which would sit a few pixels over the count line's own hairline and

@@ -32,13 +32,21 @@ struct BridgeState {
   // learns it once, at pair-confirm, and otherwise never shows it. Empty on a
   // device paired before this column existed, which the screen tolerates.
   std::string user;
+  // Queue display order preference: false = newest first (default), true = oldest first.
+  bool oldestFirst = false;
 };
 
 class Library {
  public:
   // Reads the index once. Cheap and idempotent, so callers do not have to
-  // remember whether they are the first.
-  void load();
+  // remember whether they are the first. Returns false when storage is not
+  // ready or an existing index could not be read, leaving `loaded_` false so
+  // saveIndex() refuses to overwrite the card with an empty list. An index that
+  // reads but does not parse is an empty list.
+  bool load();
+  // Drops the in-memory article vector so internal DRAM is free during TLS
+  // sync calls; the next load() reads index.tsv back from the card.
+  void unload();
 
   std::vector<Article>& articles() { return articles_; }
   const std::vector<Article>& articles() const { return articles_; }
@@ -68,6 +76,12 @@ class Library {
   bool saveBridgeState(const BridgeState& state) const;
   void clearBridgeState() const;
 
+  // The article currently open on this reader, persisted separately from the
+  // index so waking from sleep or re-entering Instapaper resumes where the
+  // reader left off. 0 means no article to resume (open on the queue).
+  int64_t loadResumeId() const;
+  void saveResumeId(int64_t id) const;
+
   // Disconnecting the account: erase everything a sync ever put on the card --
   // the pairing token, the index, and every downloaded article -- so the app is
   // left exactly as a reader that never paired. Persisted immediately (files are
@@ -83,6 +97,7 @@ class Library {
 
   std::vector<Article> articles_;
   bool loaded_ = false;
+  bool hadIndex_ = false;
 };
 
 }  // namespace instapaper

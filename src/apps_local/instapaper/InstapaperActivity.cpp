@@ -1,18 +1,34 @@
 #include "InstapaperActivity.h"
 
+#include <FontCacheManager.h>
+#include <HalClock.h>
+#include <HalGPIO.h>
+#include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <Utf8.h>
 #include <WiFi.h>
+#if defined(FREEINK_NET_WOLFSSL)
+#include <TrustedTime.h>
+#include <esp_heap_caps.h>
+#include <esp_mac.h>
+#endif
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <optional>
+#include <utility>
 
+#include "../../CrossPointSettings.h"
 #include "../../SilentRestart.h"
+#include "../../WifiCredentialStore.h"
 #include "../../activities/network/WifiSelectionActivity.h"
+#include "../../activities/reader/ReaderUtils.h"
 #include "../../components/UITheme.h"
+#include "../../fontIds.h"
 #include "../../util/QrUtils.h"
 #include "../ClockFloor.h"
 #include "../Shelf.h"
@@ -43,6 +59,44 @@ constexpr uint32_t kPollIntervalMs = 1500;
 // three quarters of a minute of no contact ends the sync.
 constexpr uint32_t kPollMissWindowMs = 45000;
 
+std::string formatArticleMeta(const instapaper::Article& article) {
+  std::string out;
+  if (!article.domain.empty()) {
+    out += article.domain;
+  }
+  if (article.savedAt > 0) {
+    static constexpr const char* kMonths[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    const time_t when = static_cast<time_t>(article.savedAt);
+    struct tm saved{};
+    localtime_r(&when, &saved);
+    if (saved.tm_mon >= 0 && saved.tm_mon < 12 && saved.tm_mday >= 1 && saved.tm_mday <= 31) {
+      if (!out.empty()) out += " | ";
+      out += kMonths[saved.tm_mon];
+      out += ' ';
+      out += std::to_string(saved.tm_mday);
+      const int64_t nowEpoch = static_cast<int64_t>(std::time(nullptr));
+      bool showYear = true;
+      if (clockfloor::trusted(nowEpoch)) {
+        const time_t nowTime = static_cast<time_t>(nowEpoch);
+        struct tm nowTm{};
+        localtime_r(&nowTime, &nowTm);
+        showYear = saved.tm_year != nowTm.tm_year;
+      }
+      if (showYear) {
+        out += ", ";
+        out += std::to_string(saved.tm_year + 1900);
+      }
+    }
+  }
+  if (article.minutes > 0) {
+    if (!out.empty()) out += " | ";
+    out += std::to_string(static_cast<unsigned>(article.minutes));
+    out += " min";
+  }
+  return out;
+}
+
 }  // namespace
 
 std::unique_ptr<Activity> InstapaperActivity::create(GfxRenderer& renderer, MappedInputManager& mappedInput) {
@@ -72,6 +126,17 @@ void InstapaperActivity::onEnter() {
   phase_ = Phase::Queue;
   LOG_INF("INSTA", "opened: %d articles, %s", static_cast<int>(library_.articles().size()),
           bridge_.paired ? "paired" : "not paired");
+  const int64_t resumeId = library_.loadResumeId();
+  if (resumeId > 0) {
+    const instapaper::Article* resumeArticle = library_.find(resumeId);
+    if (resumeArticle != nullptr && !resumeArticle->archivePending && resumeArticle->renderable &&
+        library_.hasArticle(resumeId)) {
+      LOG_INF("INSTA", "resuming article %lld", static_cast<long long>(resumeId));
+      openArticle(resumeId, /*persistResume=*/false);
+      return;
+    }
+    library_.saveResumeId(0);
+  }
   // Without this the app enters, loads its queue, logs that it did, and draws
   // NOTHING: the panel keeps showing the shelf it was opened from. Nothing in
   // a build or a log says so -- the log line above is what made it look like
@@ -80,6 +145,15 @@ void InstapaperActivity::onEnter() {
 }
 
 void InstapaperActivity::onExit() {
+  if (phase_ == Phase::Reading && openId_ != 0) {
+    saveProgress(/*writeToCard=*/true);
+  } else if (progressDirtyOnCard_) {
+    flushProgressToCard();
+  }
+  if (auto* fcm = renderer.getFontCacheManager()) {
+    fcm->releaseSdFontCaches();
+  }
+  restorePortraitOrientation();
   Activity::onExit();
   // The radio has to come down before the activity does. Not ours to put down
   // if Developer Mode brought it up: silentRestart() reboots, and doing that
@@ -99,6 +173,9 @@ void InstapaperActivity::request(const Step next, const char* busyMessage) {
     RenderLock lock(*this);
     phase_ = Phase::Busy;
     busyMessage_ = busyMessage;
+    if (next != Step::Download && next != Step::JoinWifi) {
+      busyDetail_[0] = '\0';
+    }
     step_ = next;
   }
   // Paint the busy screen now. The work happens on the next loop pass, so the
@@ -106,19 +183,292 @@ void InstapaperActivity::request(const Step next, const char* busyMessage) {
   requestUpdate();
 }
 
+void InstapaperActivity::releaseQueueMemory() {
+  RenderLock lock(*this);
+  rows_.clear();
+  rows_.shrink_to_fit();
+  rowIds_.clear();
+  rowIds_.shrink_to_fit();
+  rowLabels_.clear();
+  rowLabels_.shrink_to_fit();
+  rowLabelFitted_.clear();
+  rowLabelFitted_.shrink_to_fit();
+  rowSubtitles_.clear();
+  rowSubtitles_.shrink_to_fit();
+  rowValues_.clear();
+  rowValues_.shrink_to_fit();
+  fittedTitleWidth_ = 0;
+  rowsFitted_ = false;
+  library_.unload();
+  if (auto* fcm = renderer.getFontCacheManager()) {
+    fcm->releaseSdFontCaches();
+    fcm->clearCache();
+  }
+}
+
+void InstapaperActivity::launchWifiPicker(const bool autoConnect) {
+  // No step until the picker answers: its push can wait a few passes for the
+  // Bluetooth page turner to let go of the radio, and loop() runs meanwhile.
+  step_ = Step::None;
+  WiFi.mode(WIFI_STA);
+  startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput, autoConnect),
+                         [this](const ActivityResult& result) { onWifiChosen(!result.isCancelled); });
+}
+
 void InstapaperActivity::needNetwork(const Step next, const char* busyMessage) {
+  if (next == Step::SyncStart) {
+    syncCycle_ = 0;
+    totalDownloaded_ = 0;
+    totalArchived_ = 0;
+    totalSentPositions_ = 0;
+    downloadFailures_ = 0;
+    lastFailed_ = 0;
+    lastWithheld_ = 0;
+    lastQueueCount_ = 0;
+  }
+  // Reclaim queue strings, index rows, and SD/TTF font caches BEFORE bringing
+  // up Wi-Fi or opening TLS. On a 100+ article queue those hold ~50-60 KB of
+  // internal DRAM that esp_wifi_start()/lwIP need when the radio starts cold.
+  releaseQueueMemory();
   if (WiFi.status() == WL_CONNECTED) {
     request(next, busyMessage);
     return;
   }
-  // The picker is a child activity, and its result decides whether the step
-  // ever happens. Requesting the step first and connecting after would run it
-  // against a radio that is not up yet.
-  step_ = next;
-  busyMessage_ = busyMessage;
-  WiFi.mode(WIFI_STA);
-  startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
-                         [this](const ActivityResult& result) { onWifiChosen(!result.isCancelled); });
+  afterWifiStep_ = next;
+  afterWifiMessage_ = busyMessage;
+
+  // Try joining a saved Wi-Fi network silently (last connected first, then any
+  // visible saved network by signal strength) without flashing the full picker.
+  // Fall back to the picker only if nothing is saved or no saved network joins.
+  if (!devmode::holdsRadio()) {
+    WIFI_STORE.loadFromFile();
+    if (WIFI_STORE.getCredentialCount() > 0) {
+      std::optional<WifiCredential> cred;
+      const std::string lastSsid = WIFI_STORE.getLastConnectedSsid();
+      if (!lastSsid.empty()) cred = WIFI_STORE.findCredential(lastSsid);
+      if (!cred.has_value() && WIFI_STORE.getCredentialCount() == 1) cred = WIFI_STORE.getCredentialAt(0);
+      if (cred.has_value()) {
+        std::snprintf(busyDetail_, sizeof(busyDetail_), "%s", cred->ssid.c_str());
+      } else {
+        busyDetail_[0] = '\0';
+      }
+      request(Step::JoinWifi, "CONNECTING");
+      return;
+    }
+  }
+  launchWifiPicker(/*autoConnect=*/true);
+}
+
+bool InstapaperActivity::doJoinWifi() {
+#if !defined(FREEINK_NET_WOLFSSL)
+  request(afterWifiStep_, afterWifiMessage_);
+  return true;
+#else
+  WIFI_STORE.loadFromFile();
+  const size_t savedCount = WIFI_STORE.getCredentialCount();
+  if (savedCount == 0) {
+    launchWifiPicker(/*autoConnect=*/false);
+    return false;
+  }
+
+  // Stand Developer Mode down for the join so DevMode::update() cannot race
+  // our WiFi.begin() when dev mode is enabled but still backing off. RAII keeps
+  // pause/resume strictly 1:1 across every early return.
+  struct DevModeYield {
+    DevModeYield() { devmode::pause(); }
+    ~DevModeYield() { devmode::resume(); }
+  };
+
+  enum class JoinOutcome : uint8_t { Connected, Failed, Cancelled };
+
+  {
+    DevModeYield devModeYield;
+
+    LOG_INF("INSTA", "silently joining saved Wi-Fi (saved=%u, dram=%u maxblk=%u)", static_cast<unsigned>(savedCount),
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+    WiFi.persistent(false);
+    WiFi.mode(WIFI_STA);
+    // Match WifiSelectionActivity::attemptConnection() so multi-AP/mesh routers
+    // pick the strongest BSSID instead of the first channel hit.
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+    uint8_t mac[6] = {};
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) {
+      char hostname[sizeof("CrossPlay-") + 12];
+      std::snprintf(hostname, sizeof(hostname), "CrossPlay-%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3],
+                    mac[4], mac[5]);
+      WiFi.setHostname(hostname);
+    }
+
+    const auto setDetail = [&](const char* detail) {
+      bool changed = false;
+      {
+        RenderLock lock(*this);
+        if (std::strncmp(busyDetail_, detail, sizeof(busyDetail_) - 1) != 0) {
+          std::snprintf(busyDetail_, sizeof(busyDetail_), "%s", detail);
+          changed = true;
+        }
+      }
+      if (changed) requestUpdate(true);
+    };
+
+    const auto tryCredential = [&](const WifiCredential& cred, const unsigned long timeoutMs) -> JoinOutcome {
+      setDetail(cred.ssid.c_str());
+      // Radio off, not just disconnected: only a restart clears the last
+      // network's failure, which would otherwise be read as this one's.
+      WiFi.disconnect(true, true);
+      delay(100);
+      WiFi.begin(cred.ssid.c_str(), cred.password.empty() ? nullptr : cred.password.c_str());
+
+      const unsigned long attemptStart = millis();
+      const unsigned long deadline = attemptStart + timeoutMs;
+      while (static_cast<long>(deadline - millis()) > 0) {
+        const wl_status_t status = WiFi.status();
+        if (status == WL_CONNECTED) {
+          // Wait for DHCP IP assignment and a brief settle before opening TLS so
+          // the first POST right after a cold association does not drop on DNS/ARP.
+          const unsigned long ipDeadline = millis() + 2000;
+          while (WiFi.localIP() == IPAddress(0, 0, 0, 0) && static_cast<long>(ipDeadline - millis()) > 0) {
+            mappedInput.update();
+            if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+              WiFi.disconnect(true);
+              WiFi.mode(WIFI_OFF);
+              showQueue();
+              return JoinOutcome::Cancelled;
+            }
+            delay(50);
+          }
+          delay(300);
+          LOG_INF("INSTA", "joined '%s' (rssi=%d)", cred.ssid.c_str(), static_cast<int>(WiFi.RSSI()));
+          if (halClock.isAvailable() &&
+              (!SETTINGS.clockHasBeenSynced || !clockfloor::trusted(static_cast<int64_t>(std::time(nullptr))))) {
+            if (halClock.syncFromNTP()) {
+              SETTINGS.clockHasBeenSynced = 1;
+              SETTINGS.saveToFile();
+            }
+          }
+          trustedtime::startSync();
+          WIFI_STORE.setLastConnectedSsid(cred.ssid);
+          return JoinOutcome::Connected;
+        }
+        // Fail fast when the AP is absent or rejected credentials instead of
+        // burning the whole timeout before trying other visible saved networks.
+        if (millis() - attemptStart >= 500 && (status == WL_NO_SSID_AVAIL || status == WL_CONNECT_FAILED)) {
+          LOG_INF("INSTA", "saved Wi-Fi '%s' failed fast (status=%d)", cred.ssid.c_str(), static_cast<int>(status));
+          return JoinOutcome::Failed;
+        }
+        mappedInput.update();
+        if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+          WiFi.disconnect(true);
+          WiFi.mode(WIFI_OFF);
+          showQueue();
+          return JoinOutcome::Cancelled;
+        }
+        delay(80);
+      }
+
+      LOG_INF("INSTA", "saved Wi-Fi '%s' timed out (status=%d)", cred.ssid.c_str(), static_cast<int>(WiFi.status()));
+      return JoinOutcome::Failed;
+    };
+
+    std::vector<std::string> attempted;
+    attempted.reserve(savedCount);
+    const auto alreadyTried = [&](const std::string& ssid) {
+      return std::find(attempted.begin(), attempted.end(), ssid) != attempted.end();
+    };
+
+    // 1. Try the last connected network (or sole saved credential) directly for
+    // speed and hidden-SSID support.
+    std::optional<WifiCredential> primary;
+    const std::string lastSsid = WIFI_STORE.getLastConnectedSsid();
+    if (!lastSsid.empty()) primary = WIFI_STORE.findCredential(lastSsid);
+    if (!primary.has_value() && savedCount == 1) primary = WIFI_STORE.getCredentialAt(0);
+    if (primary.has_value()) {
+      attempted.push_back(primary->ssid);
+      const unsigned long timeoutMs = savedCount > 1 ? 10000 : 15000;
+      const JoinOutcome outcome = tryCredential(*primary, timeoutMs);
+      if (outcome == JoinOutcome::Connected) {
+        request(afterWifiStep_, afterWifiMessage_);
+        return true;
+      }
+      if (outcome == JoinOutcome::Cancelled) return false;
+    }
+
+    // 2. If other saved networks exist, scan and try every visible saved
+    // network in strongest-RSSI order (matching WifiSelectionActivity's
+    // auto-connect so away-from-home syncs still connect automatically).
+    if (savedCount > attempted.size()) {
+      setDetail("");
+      WiFi.disconnect(false);
+      delay(100);
+      WiFi.scanNetworks(/*async=*/true);
+
+      const unsigned long scanDeadline = millis() + 8000;
+      int16_t scanCount = WIFI_SCAN_RUNNING;
+      while (static_cast<long>(scanDeadline - millis()) > 0) {
+        scanCount = WiFi.scanComplete();
+        if (scanCount != WIFI_SCAN_RUNNING) break;
+        mappedInput.update();
+        if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+          WiFi.scanDelete();
+          WiFi.disconnect(true);
+          WiFi.mode(WIFI_OFF);
+          showQueue();
+          return false;
+        }
+        delay(80);
+      }
+
+      struct Candidate {
+        std::string ssid;
+        int32_t rssi;
+      };
+      std::vector<Candidate> candidates;
+      if (scanCount > 0) {
+        for (int i = 0; i < scanCount; ++i) {
+          char ssidBuf[33];
+          strlcpy(ssidBuf, WiFi.SSID(i).c_str(), sizeof(ssidBuf));
+          if (ssidBuf[0] == '\0') continue;
+          const std::string ssid(ssidBuf);
+          if (alreadyTried(ssid) || !WIFI_STORE.hasSavedCredential(ssid)) continue;
+          const int32_t rssi = WiFi.RSSI(i);
+          auto it =
+              std::find_if(candidates.begin(), candidates.end(), [&](const Candidate& c) { return c.ssid == ssid; });
+          if (it == candidates.end()) {
+            candidates.push_back(Candidate{ssid, rssi});
+          } else if (rssi > it->rssi) {
+            it->rssi = rssi;
+          }
+        }
+        std::sort(candidates.begin(), candidates.end(),
+                  [](const Candidate& a, const Candidate& b) { return a.rssi > b.rssi; });
+      }
+      WiFi.scanDelete();
+
+      for (const Candidate& c : candidates) {
+        const auto cred = WIFI_STORE.findCredential(c.ssid);
+        if (!cred.has_value()) continue;
+        attempted.push_back(cred->ssid);
+        const JoinOutcome outcome = tryCredential(*cred, 10000);
+        if (outcome == JoinOutcome::Connected) {
+          request(afterWifiStep_, afterWifiMessage_);
+          return true;
+        }
+        if (outcome == JoinOutcome::Cancelled) return false;
+      }
+    }
+
+    LOG_INF("INSTA", "no saved Wi-Fi reachable; opening picker");
+    WiFi.disconnect(false);
+    delay(100);
+  }
+  busyDetail_[0] = '\0';
+  // Every visible saved network has already been tried above, so open straight
+  // into the scanned network list instead of retrying them again.
+  launchWifiPicker(/*autoConnect=*/false);
+  return false;
+#endif
 }
 
 void InstapaperActivity::onWifiChosen(const bool connected) {
@@ -129,8 +479,12 @@ void InstapaperActivity::onWifiChosen(const bool connected) {
     showQueue();
     return;
   }
-  request(step_, busyMessage_);
+  request(afterWifiStep_, afterWifiMessage_);
 }
+
+void InstapaperActivity::applyReaderOrientation() { ReaderUtils::applyOrientation(renderer, SETTINGS.orientation); }
+
+void InstapaperActivity::restorePortraitOrientation() { renderer.setOrientation(GfxRenderer::Orientation::Portrait); }
 
 void InstapaperActivity::showQueue() {
   {
@@ -138,6 +492,7 @@ void InstapaperActivity::showQueue() {
     // caller in this fork uses, and holding a render lock across the call that
     // asks for a render is not a shape worth being the exception to.
     RenderLock lock(*this);
+    restorePortraitOrientation();
     phase_ = Phase::Queue;
     rowsFitted_ = false;
   }
@@ -231,6 +586,9 @@ void InstapaperActivity::loop() {
     step_ = Step::None;
     bool ok = true;
     switch (what) {
+      case Step::JoinWifi:
+        ok = doJoinWifi();
+        break;
       case Step::PairStart:
         ok = doPairStart();
         break;
@@ -254,13 +612,24 @@ void InstapaperActivity::loop() {
     return;
   }
 
+  // Flush debounced reading-position writes once the reader pauses turning
+  // pages, so rapid tapping never stalls on SD card I/O.
+  if (progressDirtyOnCard_ && static_cast<long>(millis() - progressSaveAtMs_) >= 0) {
+    flushProgressToCard();
+  }
+
   // Back is read BEFORE the pairing poll, because that poll sleeps: checking
   // it afterwards would make walking away from the QR take up to a poll
   // interval to answer, which on a screen people stare at reads as a hang.
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     switch (phase_) {
       case Phase::Reading:
-        closeArticle();
+        if (readerOverlayOpen_) {
+          readerOverlayOpen_ = false;
+          requestUpdate();
+        } else {
+          closeArticle();
+        }
         break;
       case Phase::Pairing:
       case Phase::PairConfirm:
@@ -316,10 +685,26 @@ void InstapaperActivity::loop() {
   // somebody uses the input nobody tested.
   if (phase_ == Phase::Reading) {
     if (mappedInput.wasReleased(MappedInputManager::Button::PageForward)) {
+      readerOverlayOpen_ = false;
       turnPage(1);
       return;
     }
     if (mappedInput.wasReleased(MappedInputManager::Button::PageBack)) {
+      readerOverlayOpen_ = false;
+      turnPage(-1);
+      return;
+    }
+    // Vertical swipes turn pages, matching Wikipedia and Hacker News;
+    // horizontal swipes are left alone so the left-edge Back gesture stays the
+    // single definition of Back across apps_local.
+    const auto swipe = mappedInput.wasSwipe();
+    if (swipe == MappedInputManager::SwipeDir::Up) {
+      readerOverlayOpen_ = false;
+      turnPage(1);
+      return;
+    }
+    if (swipe == MappedInputManager::SwipeDir::Down) {
+      readerOverlayOpen_ = false;
       turnPage(-1);
       return;
     }
@@ -379,7 +764,28 @@ void InstapaperActivity::loop() {
       turnPage(1);
       break;
     case instapaperui::ActionArchive:
+      readerOverlayOpen_ = false;
       archiveCurrent();
+      break;
+    case instapaperui::ActionArchiveNext:
+      readerOverlayOpen_ = false;
+      archiveAndNext();
+      break;
+    case instapaperui::ActionArchiveRow:
+      if (event.value >= 0 && event.value < static_cast<int>(rowIds_.size())) {
+        archiveById(rowIds_[static_cast<size_t>(event.value)]);
+      }
+      break;
+    case instapaperui::ActionToggleSort:
+      bridge_.oldestFirst = !bridge_.oldestFirst;
+      library_.saveBridgeState(bridge_);
+      topIndex_ = 0;
+      rowsFitted_ = false;
+      requestUpdate();
+      break;
+    case instapaperui::ActionCloseReader:
+      readerOverlayOpen_ = false;
+      closeArticle();
       break;
     case instapaperui::ActionUndoArchive:
       undoArchive();
@@ -413,6 +819,25 @@ void InstapaperActivity::loop() {
       showQueue();
       break;
     default:
+      if (phase_ == Phase::Reading) {
+        if (readerOverlayOpen_) {
+          readerOverlayOpen_ = false;
+          requestUpdate();
+        } else {
+          const int w = renderer.getScreenWidth();
+          const int h = renderer.getScreenHeight();
+          const bool inCenter = tapX >= w / 3 && tapX < (w * 2) / 3 && tapY >= h / 3 && tapY < (h * 2) / 3;
+          if (inCenter) {
+            readerOverlayOpen_ = true;
+            requestUpdate();
+          } else {
+            const bool inverted = SETTINGS.pageTurnGesture == CrossPointSettings::INVERTED_TAP ||
+                                  SETTINGS.previousPageGesture == CrossPointSettings::INVERTED_TAP;
+            const bool goNext = inverted ? tapX < (w * 2) / 3 : tapX >= w / 3;
+            turnPage(goNext ? 1 : -1);
+          }
+        }
+      }
       break;
   }
 }
@@ -460,7 +885,14 @@ bool InstapaperActivity::doSyncStart() {
   // Per sync, not per poll: a miss left over from a previous attempt would
   // spend this one's tolerance before it had lost anything.
   pollMissedSinceMs_ = 0;
-  library_.load();
+  // Release rendered queue strings and font caches under RenderLock while Busy
+  // is on screen so internal DRAM stays as free as possible for Wi-Fi/TCP
+  // sockets; finishSync() rebuilds them via rowsFitted_ = false.
+  releaseQueueMemory();
+  if (!library_.load()) {
+    showSyncFailure("The card could not be read. Try syncing again.");
+    return false;
+  }
   std::vector<int64_t> archive;
   for (const instapaper::Article& a : library_.articles()) {
     if (a.archivePending) archive.push_back(a.id);
@@ -483,8 +915,27 @@ bool InstapaperActivity::doSyncStart() {
   // been set had its stamps cleared two lines up, and syncStart carries a
   // position only when it has one.
   sentPositions_ = 0;
-  for (const instapaper::Article& a : have) {
+  for (instapaper::Article& a : have) {
     if (a.progressDirty && a.progress > 0.0f && a.progressAt > 0) ++sentPositions_;
+    // syncStart only sends id, hash, progress, progressAt; drop titles/domains
+    // and unload the full library before opening TLS so large queues (100+
+    // articles) do not exhaust internal DRAM.
+    a.title.clear();
+    a.title.shrink_to_fit();
+    a.domain.clear();
+    a.domain.shrink_to_fit();
+    a.sha.clear();
+    a.sha.shrink_to_fit();
+  }
+  toDownload_.clear();
+  toDownload_.shrink_to_fit();
+  library_.unload();
+  {
+    RenderLock lock(*this);
+    if (auto* fcm = renderer.getFontCacheManager()) {
+      fcm->releaseSdFontCaches();
+      fcm->clearCache();
+    }
   }
   // The intent is on its way up; taking it back locally from here would leave
   // the card and the account disagreeing about an article the service has
@@ -499,7 +950,7 @@ bool InstapaperActivity::doSyncStart() {
       bridge_ = instapaper::BridgeState{};
       library_.clearBridgeState();
     }
-    showNotice("NOT SYNCED", message);
+    showSyncFailure(message);
     return false;
   }
   request(Step::SyncPoll, "SYNCING");
@@ -508,22 +959,45 @@ bool InstapaperActivity::doSyncStart() {
 
 bool InstapaperActivity::doSyncPoll() {
   std::string message;
-  const std::string status = sync_.syncStatus(bridge_, jobId_, summary_, message);
+  instapaper::SyncSummary summary;
+  const std::string status = sync_.syncStatus(bridge_, jobId_, summary, message);
   if (status == "done") {
+    // Re-read the index from the card before merging. If the card cannot be
+    // read, bail out BEFORE mergeSummary()/saveIndex() so an empty in-memory
+    // vector can never overwrite the reader's queue, progress, or pending
+    // archives.
+    if (!library_.load()) {
+      showSyncFailure("The card could not be read, so the list was left untouched. Try syncing again.");
+      return false;
+    }
     // The whole merge is one pure function, and it decides what to fetch and
     // what to delete. See InstapaperIndex.h.
-    library_.load();
     const instapaper::MergePlan plan =
-        instapaper::mergeSummary(library_.articles(), instapaper::deliveredArticles(summary_), summary_.deleteIds,
-                                 summary_.archived, library_.presentIds());
+        instapaper::mergeSummary(library_.articles(), instapaper::deliveredArticles(summary), summary.deleteIds,
+                                 summary.archived, library_.presentIds());
     for (const int64_t id : plan.drop) library_.removeArticle(id);
     // The index is saved BEFORE the downloads, on purpose. A download that
     // fails leaves a row whose text is missing, and the next sync's
     // presentIds() puts it straight back on the download list. The opposite
     // order loses the metadata for anything that did arrive.
-    library_.saveIndex();
+    if (!library_.saveIndex()) {
+      showSyncFailure("The list could not be saved to the card. Check that the card has free space.");
+      return false;
+    }
 
-    toDownload_ = plan.download;
+    toDownload_.clear();
+    toDownload_.reserve(plan.download.size());
+    for (const int64_t id : plan.download) {
+      const instapaper::Article* article = library_.find(id);
+      if (article == nullptr) continue;
+      toDownload_.push_back(PendingDownload{id, article->hash, instapaper::deliveredBytes(summary, id)});
+    }
+    lastArchived_ = static_cast<int>(summary.archived.size());
+    lastFailed_ = summary.failed;
+    lastWithheld_ = summary.withheld;
+    lastQueueCount_ = library_.articles().size();
+    library_.unload();
+
     downloadIndex_ = 0;
     downloaded_ = 0;
     downloadFailures_ = 0;
@@ -563,34 +1037,35 @@ bool InstapaperActivity::doSyncPoll() {
     message = status.empty() ? "The reader lost contact with the service. Try syncing again."
                              : "The service stopped answering. Try again.";
   }
-  showNotice("NOT SYNCED", message);
+  showSyncFailure(message);
   return false;
 }
 
 bool InstapaperActivity::doDownload() {
   if (downloadIndex_ >= toDownload_.size()) {
+    toDownload_.clear();
+    toDownload_.shrink_to_fit();
     finishSync();
     return true;
   }
-  const int64_t id = toDownload_[downloadIndex_++];
-  const instapaper::Article* article = library_.find(id);
-  if (article != nullptr) {
-    std::string message;
-    const uint32_t bytes = instapaper::deliveredBytes(summary_, id);
-    const std::string part = library_.partPathFor(id);
-    if (sync_.downloadToPart(bridge_, *article, bytes, part, &cancelDownload_, message)) {
-      // Renamed only once the whole file is on the card, so a failed or
-      // interrupted download can never be read as an article.
-      if (library_.commitPart(id)) {
-        ++downloaded_;
-      } else {
-        ++downloadFailures_;
-      }
+  const PendingDownload item = toDownload_[downloadIndex_++];
+  instapaper::Article stub;
+  stub.id = item.id;
+  stub.hash = item.hash;
+  std::string message;
+  const std::string part = library_.partPathFor(item.id);
+  if (sync_.downloadToPart(bridge_, stub, item.bytes, part, &cancelDownload_, message)) {
+    // Renamed only once the whole file is on the card, so a failed or
+    // interrupted download can never be read as an article.
+    if (library_.commitPart(item.id)) {
+      ++downloaded_;
     } else {
-      library_.discardPart(id);
       ++downloadFailures_;
-      LOG_ERR("INSTA", "article %lld did not arrive: %s", static_cast<long long>(id), message.c_str());
     }
+  } else {
+    library_.discardPart(item.id);
+    ++downloadFailures_;
+    LOG_ERR("INSTA", "article %lld did not arrive: %s", static_cast<long long>(item.id), message.c_str());
   }
   std::snprintf(busyDetail_, sizeof(busyDetail_), "%d of %d", static_cast<int>(downloadIndex_),
                 static_cast<int>(toDownload_.size()));
@@ -598,64 +1073,106 @@ bool InstapaperActivity::doDownload() {
   return true;
 }
 
+std::string InstapaperActivity::formatSyncSummary(const bool includeWithheld) const {
+  // The verdict names what a reader would otherwise discover later and blame
+  // on the device: an article that could not be prepared, one that did not
+  // arrive, and the ones still to come. Saying SYNCED and leaving a gap is
+  // the failure this paragraph exists to avoid.
+  //
+  // The upward half comes first, because it is the half a reader did on purpose
+  // and the half that used to be invisible: archives are reported from what the
+  // service CONFIRMED, and reading positions from what syncStart actually put
+  // on the wire. Failure counts come from the last completed cycle alone: the
+  // bridge re-sends remembered preparation failures every cycle, and any
+  // article whose download failed is re-queued on the next cycle.
+  std::string body;
+  if (totalArchived_ > 0 || totalSentPositions_ > 0) {
+    body += "Sent up:";
+    if (totalArchived_ > 0) {
+      body += ' ';
+      body += std::to_string(totalArchived_);
+      body += " archived";
+      body += totalSentPositions_ > 0 ? ',' : '.';
+    }
+    if (totalSentPositions_ > 0) {
+      body += ' ';
+      body += std::to_string(totalSentPositions_);
+      body += " reading position";
+      if (totalSentPositions_ != 1) body += 's';
+      body += '.';
+    }
+    body += ' ';
+  }
+  body += std::to_string(totalDownloaded_);
+  body += " new or updated.";
+  if (includeWithheld && lastWithheld_ > 0 && lastQueueCount_ < instapaper::kMaxArticles) {
+    body += ' ';
+    body += std::to_string(lastWithheld_);
+    body += " more next sync.";
+  }
+  if (lastFailed_ > 0) {
+    body += ' ';
+    body += std::to_string(lastFailed_);
+    body += " Instapaper could not prepare.";
+  }
+  if (downloadFailures_ > 0) {
+    body += ' ';
+    body += std::to_string(downloadFailures_);
+    body += " did not arrive; sync again.";
+  }
+  return body;
+}
+
+void InstapaperActivity::showSyncFailure(const std::string& message) {
+  if (syncCycle_ == 0 || sync_.unpaired) {
+    showNotice("NOT SYNCED", message);
+    return;
+  }
+  // An earlier cycle in this sync already confirmed archives / downloaded
+  // articles; report what succeeded alongside why the follow-up cycle stopped.
+  std::string body = formatSyncSummary(/*includeWithheld=*/false);
+  if (!message.empty()) {
+    body += ' ';
+    body += message;
+  }
+  showNotice("SYNCED, MOSTLY", std::move(body));
+}
+
 void InstapaperActivity::finishSync() {
+  ++syncCycle_;
+  totalDownloaded_ += downloaded_;
+  totalArchived_ += lastArchived_;
+  totalSentPositions_ += sentPositions_;
+
   bridge_.lastSyncAt = static_cast<int64_t>(std::time(nullptr));
   library_.saveBridgeState(bridge_);
   rowsFitted_ = false;
   topIndex_ = 0;
 
-  // The verdict names what a reader would otherwise discover later and blame
-  // on the device: an article that could not be prepared, one that did not
-  // arrive, and the ones still to come. Saying SYNCED and leaving a gap is
-  // the failure this paragraph exists to avoid.
-  char body[224];
-  int used = 0;
-  // The upward half, first, because it is the half a reader did on purpose and
-  // the half that used to be invisible: a sync that pushed an archive and one
-  // that did nothing both said "0 new or updated", to the byte.
-  //
-  // Archives are reported from what the service CONFIRMED. An intent it
-  // refused stays pending and is re-sent, so counting what was OFFERED here
-  // would be a sentence about something that did not happen.
-  const int archived = static_cast<int>(summary_.archived.size());
-  if (archived > 0 || sentPositions_ > 0) {
-    used = std::snprintf(body, sizeof(body), "Sent up:");
-    if (archived > 0 && used > 0 && used < static_cast<int>(sizeof(body))) {
-      used +=
-          std::snprintf(body + used, sizeof(body) - used, " %d archived%s", archived, sentPositions_ > 0 ? "," : ".");
-    }
-    if (sentPositions_ > 0 && used > 0 && used < static_cast<int>(sizeof(body))) {
-      used += std::snprintf(body + used, sizeof(body) - used, " %d reading position%s.", sentPositions_,
-                            sentPositions_ == 1 ? "" : "s");
-    }
+  // Automatically drain withheld batches (up to 4 cycles, safely under the
+  // bridge's 6 syncs / 5 min rate limit) while the device is still below its
+  // kMaxArticles cap so extra cycles do not fetch articles that mergeSummary
+  // immediately trims.
+  constexpr int kMaxAutoCycles = 4;
+  if (lastWithheld_ > 0 && lastQueueCount_ < instapaper::kMaxArticles && syncCycle_ < kMaxAutoCycles &&
+      WiFi.status() == WL_CONNECTED) {
+    busyDetail_[0] = '\0';
+    request(Step::SyncStart, "SYNCING MORE");
+    return;
   }
-  // Appended, never restarted. Writing the down count from body[0] on a full
-  // buffer would silently drop the half above it.
-  if (used == 0) {
-    used = std::snprintf(body, sizeof(body), "%d new or updated.", downloaded_);
-  } else if (used < static_cast<int>(sizeof(body))) {
-    used += std::snprintf(body + used, sizeof(body) - used, " %d new or updated.", downloaded_);
-  }
-  if (summary_.withheld > 0 && used > 0 && used < static_cast<int>(sizeof(body))) {
-    used += std::snprintf(body + used, sizeof(body) - used, " %d more next sync.", summary_.withheld);
-  }
-  if (summary_.failed > 0 && used > 0 && used < static_cast<int>(sizeof(body))) {
-    used += std::snprintf(body + used, sizeof(body) - used, " %d Instapaper could not prepare.", summary_.failed);
-  }
-  if (downloadFailures_ > 0 && used > 0 && used < static_cast<int>(sizeof(body))) {
-    std::snprintf(body + used, sizeof(body) - used, " %d did not arrive; sync again.", downloadFailures_);
-  }
-  const bool clean = summary_.failed == 0 && downloadFailures_ == 0;
-  showNotice(clean ? "SYNCED" : "SYNCED, MOSTLY", body);
+
+  const bool clean = lastFailed_ == 0 && downloadFailures_ == 0;
+  showNotice(clean ? "SYNCED" : "SYNCED, MOSTLY", formatSyncSummary(/*includeWithheld=*/true));
 }
 
 // --- Reading -------------------------------------------------------------
 
-void InstapaperActivity::openArticle(const int64_t id) {
+void InstapaperActivity::openArticle(const int64_t id, const bool persistResume) {
   const instapaper::Article* article = library_.find(id);
   if (article == nullptr) return;
 
-  if (!library_.readArticle(id, document_) || document_.empty()) {
+  std::string text;
+  if (!library_.readArticle(id, text) || text.empty()) {
     showNotice("NOT ON THE CARD", "This one did not finish downloading. Sync again to fetch it.");
     return;
   }
@@ -674,52 +1191,413 @@ void InstapaperActivity::openArticle(const int64_t id) {
   // sent and an article downloaded before this existed reads correctly the next
   // time it is opened. After the two early returns above, not before: the
   // not-showable path already knows it will draw none of this.
-  document_ = utf8FoldTypography(document_);
+  text = utf8FoldTypography(text);
 
   RenderLock lock(*this);
+  document_ = std::move(text);
   // Moving on to something else is the end of the undo offer: an UNDO button
   // still sitting there afterwards no longer says what it would undo.
   undoArchiveId_ = 0;
   openId_ = id;
   readerTitle_ = article->title;
+  readerMeta_ = formatArticleMeta(*article);
   phase_ = Phase::Reading;
   // topLine_ is placed in render(), where the line count is finally known:
-  // measuring needs a draw target. Marked with a sentinel so that placement
-  // happens exactly once per opening.
+  // measuring needs a draw target. Marked with needsInitialPlacement_ so that
+  // placement completes against the true rendered line count before any save.
+  applyReaderOrientation();
+  cachedLines_.clear();
+  cachedDocId_ = 0;
   topLine_ = 0;
   lineCount_ = 0;
+  needsInitialPlacement_ = true;
+  pageTurned_ = false;
+  readerOverlayOpen_ = false;
+  hasNextArticle_ = nextUnreadArticleId(id) != 0;
+  pagesUntilFullRefresh_ = 1;
+  if (persistResume) library_.saveResumeId(id);
   requestUpdate();
 }
 
-void InstapaperActivity::closeArticle() {
-  // The reading position, in Instapaper's own terms. progressFor() owns what
-  // that means, including that reaching the end is 1.0 rather than the top of
-  // the last page over the length.
+void InstapaperActivity::saveProgress(const bool writeToCard) {
+  if (openId_ == 0 || lineCount_ == 0 || visibleLines_ == 0 || needsInitialPlacement_) {
+    if (writeToCard && progressDirtyOnCard_) flushProgressToCard();
+    return;
+  }
   instapaper::Article* article = library_.find(openId_);
-  if (article != nullptr && lineCount_ > 0) {
-    const float progress = instapaper::progressFor(topLine_, visibleLines_, lineCount_);
+  if (article == nullptr) return;
+  const float progress = instapaper::progressFor(topLine_, visibleLines_, lineCount_);
+  if (instapaper::positionWorthSaving(article->progress, progress, pageTurned_)) {
     const uint32_t stamp = nowOrZero();
-    // Only ever forward: a reader who pages back to check something has not
-    // un-read the article, and Instapaper resolves conflicts by timestamp, so
-    // sending a smaller value with a newer stamp would drag the phone
-    // backwards too.
-    //
-    // An unset clock withholds the TIMESTAMP, not the position. The position
-    // is still worth having -- it is what reopens this article where it was
-    // left -- and without a stamp the bridge simply does not offer it to
-    // Instapaper, which is the honest outcome for a device that cannot say
-    // when anything happened.
-    if (progress > article->progress) {
-      article->progress = progress;
-      article->progressAt = stamp;
-      article->progressDirty = stamp > 0;
-      library_.saveIndex();
+    article->progress = progress;
+    article->progressAt = stamp;
+    article->progressDirty = stamp > 0;
+    progressDirtyOnCard_ = true;
+  }
+  if (writeToCard && progressDirtyOnCard_) {
+    flushProgressToCard();
+  }
+}
+
+void InstapaperActivity::flushProgressToCard() {
+  if (!progressDirtyOnCard_) return;
+  library_.saveIndex();
+  progressDirtyOnCard_ = false;
+}
+
+void InstapaperActivity::ensureLineCache(const int fontId, const int16_t width) {
+  if (cachedDocId_ == openId_ && cachedFontId_ == fontId && cachedBodyWidth_ == width && !cachedLines_.empty()) {
+    return;
+  }
+  cachedLines_.clear();
+  cachedDocId_ = openId_;
+  cachedFontId_ = fontId;
+  cachedBodyWidth_ = width;
+  if (document_.empty() || width <= 0) return;
+
+  // Populate SD-card font advance tables in a single pass before measuring so
+  // layout never faults individual glyphs through SdCardFont::onGlyphMiss.
+  // No-op for built-in and TTF fonts.
+  renderer.ensureSdCardFontReady(fontId, document_.c_str(), /*styleMask=*/0x01);
+
+  const char* const text = document_.c_str();
+  const uint32_t totalLen = static_cast<uint32_t>(document_.size());
+  cachedLines_.reserve(totalLen / 40 + 8);
+
+  constexpr uint32_t kMaxLineBytes = 220;
+  const int spaceW = std::max(1, renderer.getSpaceWidth(fontId, EpdFontFamily::REGULAR));
+  char buf[kMaxLineBytes + 4];
+  const auto measure = [&](const uint32_t start, const uint32_t len) -> int {
+    if (len == 0) return 0;
+    const uint32_t n = len < kMaxLineBytes ? len : kMaxLineBytes;
+    std::memcpy(buf, text + start, n);
+    buf[n] = '\0';
+    return renderer.getTextAdvanceX(fontId, buf, EpdFontFamily::REGULAR, 0, BidiUtils::BidiBaseDir::AUTO,
+                                    GfxRenderer::TextMeasureMode::Layout);
+  };
+  // Exact predicate GfxRendererTarget::text() checks before truncating with
+  // "...". Invoked only near the right edge so TTF kerning / right-bearing
+  // differences can never trigger mid-word ellipsis truncation on a wrapped line.
+  const auto measureRendered = [&](const uint32_t start, const uint32_t len) -> int {
+    if (len == 0) return 0;
+    const uint32_t n = len < kMaxLineBytes ? len : kMaxLineBytes;
+    std::memcpy(buf, text + start, n);
+    buf[n] = '\0';
+    return renderer.getTextWidth(fontId, buf, EpdFontFamily::REGULAR);
+  };
+  constexpr int kEdgeCheckMargin = 32;
+
+  uint32_t pos = 0;
+  while (pos < totalLen) {
+    if (text[pos] == '\n') {
+      cachedLines_.push_back(LineSpan{pos, 0});
+      ++pos;
+      continue;
+    }
+
+    uint32_t paraEnd = pos;
+    while (paraEnd < totalLen && text[paraEnd] != '\n') ++paraEnd;
+    uint32_t contentEnd = paraEnd;
+    while (contentEnd > pos && text[contentEnd - 1] == '\r') --contentEnd;
+
+    if (contentEnd == pos) {
+      cachedLines_.push_back(LineSpan{pos, 0});
+      pos = paraEnd < totalLen ? paraEnd + 1 : totalLen;
+      continue;
+    }
+
+    uint32_t lineStart = pos;
+    uint32_t lineEnd = pos;
+    int lineW = 0;
+    uint32_t cursor = pos;
+
+    while (cursor < contentEnd) {
+      const uint32_t spaceStart = cursor;
+      while (cursor < contentEnd && text[cursor] == ' ') ++cursor;
+      const uint32_t spaceCount = cursor - spaceStart;
+      if (cursor >= contentEnd) {
+        if (lineEnd == lineStart) {
+          cachedLines_.push_back(LineSpan{lineStart, 0});
+          lineStart = lineEnd = cursor;
+        }
+        break;
+      }
+
+      const uint32_t wordStart = cursor;
+      while (cursor < contentEnd && text[cursor] != ' ') ++cursor;
+      const uint32_t wordEnd = cursor;
+      const uint32_t wordLen = wordEnd - wordStart;
+      const int spacesW = static_cast<int>(spaceCount) * spaceW;
+
+      bool needsSplit = false;
+      if (wordLen <= kMaxLineBytes) {
+        const int wordW = measure(wordStart, wordLen);
+        if (lineEnd > lineStart) {
+          const int estW = lineW + spacesW + wordW;
+          if (estW <= width && (wordEnd - lineStart) <= kMaxLineBytes &&
+              (estW <= width - kEdgeCheckMargin || measureRendered(lineStart, wordEnd - lineStart) <= width)) {
+            lineW = estW;
+            lineEnd = wordEnd;
+            continue;
+          }
+          cachedLines_.push_back(LineSpan{lineStart, static_cast<uint16_t>(lineEnd - lineStart)});
+          lineStart = wordStart;
+          lineEnd = wordStart;
+          lineW = 0;
+          if (wordW <= width && (wordW <= width - kEdgeCheckMargin || measureRendered(wordStart, wordLen) <= width)) {
+            lineEnd = wordEnd;
+            lineW = wordW;
+            continue;
+          }
+          needsSplit = true;
+        } else {
+          const int estW = spacesW + wordW;
+          if (estW <= width && (wordEnd - lineStart) <= kMaxLineBytes &&
+              (estW <= width - kEdgeCheckMargin || measureRendered(lineStart, wordEnd - lineStart) <= width)) {
+            lineEnd = wordEnd;
+            lineW = estW;
+            continue;
+          }
+          if (wordW <= width && (wordW <= width - kEdgeCheckMargin || measureRendered(wordStart, wordLen) <= width)) {
+            lineStart = wordStart;
+            lineEnd = wordEnd;
+            lineW = wordW;
+            continue;
+          }
+          lineStart = wordStart;
+          needsSplit = true;
+        }
+      } else {
+        if (lineEnd > lineStart) {
+          cachedLines_.push_back(LineSpan{lineStart, static_cast<uint16_t>(lineEnd - lineStart)});
+        }
+        lineStart = wordStart;
+        lineEnd = wordStart;
+        lineW = 0;
+        needsSplit = true;
+      }
+
+      if (needsSplit) {
+        // Binary search UTF-8 codepoint boundaries for tokens wider than a line
+        // (long URLs or unspaced scripts) in O(log len) width measurements.
+        uint32_t seg = wordStart;
+        while (seg < wordEnd) {
+          const uint32_t rem = wordEnd - seg;
+          if (rem <= kMaxLineBytes) {
+            const int remW = measureRendered(seg, rem);
+            if (remW <= width) {
+              lineStart = seg;
+              lineEnd = wordEnd;
+              lineW = remW;
+              break;
+            }
+          }
+          const uint32_t cap = rem < kMaxLineBytes ? rem : kMaxLineBytes;
+          uint16_t cpEnds[kMaxLineBytes];
+          size_t cpCount = 0;
+          uint32_t off = 0;
+          while (off < cap && cpCount < kMaxLineBytes) {
+            uint32_t next = off + 1;
+            while (next < rem && (static_cast<uint8_t>(text[seg + next]) & 0xC0) == 0x80) ++next;
+            if (next > cap && cpCount > 0) break;
+            if (next > kMaxLineBytes) next = kMaxLineBytes;
+            cpEnds[cpCount++] = static_cast<uint16_t>(next);
+            off = next;
+          }
+          size_t bestIdx = 0;
+          size_t lo = 1;
+          size_t hi = cpCount;
+          while (lo < hi) {
+            const size_t mid = lo + (hi - lo) / 2;
+            if (measureRendered(seg, cpEnds[mid]) <= width) {
+              bestIdx = mid;
+              lo = mid + 1;
+            } else {
+              hi = mid;
+            }
+          }
+          const uint32_t step = cpEnds[bestIdx];
+          cachedLines_.push_back(LineSpan{seg, static_cast<uint16_t>(step)});
+          seg += step;
+          lineStart = lineEnd = seg;
+          lineW = 0;
+        }
+      }
+    }
+
+    if (lineEnd > lineStart) {
+      cachedLines_.push_back(LineSpan{lineStart, static_cast<uint16_t>(lineEnd - lineStart)});
+    }
+    pos = paraEnd < totalLen ? paraEnd + 1 : totalLen;
+  }
+}
+
+void InstapaperActivity::drawCachedPage(fui::DrawTarget& target, const fui::Rect& rect, const fui::TextStyle& style,
+                                        const int16_t lineHeight, const uint32_t firstLine) const {
+  if (rect.empty() || lineHeight <= 0 || visibleLines_ == 0 || cachedLines_.empty()) return;
+
+  fui::TextStyle lineStyle = style;
+  lineStyle.maxLines = 1;
+  lineStyle.align = fui::TextAlign::Left;
+
+  char buf[224];
+  for (uint16_t i = 0; i < visibleLines_; ++i) {
+    const uint32_t idx = firstLine + i;
+    if (idx >= cachedLines_.size()) break;
+    const LineSpan& span = cachedLines_[idx];
+    const uint16_t n = span.len < 220 ? span.len : 220;
+    std::memcpy(buf, document_.c_str() + span.start, n);
+    buf[n] = '\0';
+    const int16_t y = static_cast<int16_t>(rect.y + i * lineHeight);
+    target.text(fui::Rect{rect.x, y, rect.width, lineHeight}, buf, lineStyle);
+  }
+}
+
+void InstapaperActivity::displayReaderPage(fui::DrawTarget& target, const fui::Rect& bodyRect,
+                                           const fui::TextStyle& bodyStyle, const int16_t lineHeight,
+                                           const uint32_t firstLine, const bool overlayShown) {
+  ReaderUtils::ReaderRefreshScope refreshScope;
+  const auto grayscale = renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Overlay);
+  const bool useGray = !overlayShown && SETTINGS.textAntiAliasing && grayscale.supported();
+  const bool tiledGray = useGray && grayscale.stripUploads;
+  const bool overlapRefresh = tiledGray && grayscale.asyncBase;
+  const bool combinedBase = tiledGray && grayscale.base == HalDisplay::GrayscaleBase::Combined;
+  auto renderGrayBody = [&]() { drawCachedPage(target, bodyRect, bodyStyle, lineHeight, firstLine); };
+
+  if (tiledGray) {
+    if (combinedBase) {
+      ReaderUtils::displayBaseWithRefreshCycle(renderer, pagesUntilFullRefresh_);
+    } else if (pagesUntilFullRefresh_ <= 1) {
+      renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+      renderer.preconditionGrayscale();
+      pagesUntilFullRefresh_ = SETTINGS.getRefreshFrequency();
+    } else if (overlapRefresh) {
+      ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh_, /*async=*/true);
+    } else {
+      renderer.displayGrayscaleBase(HalDisplay::FAST_REFRESH);
+      --pagesUntilFullRefresh_;
+    }
+
+    constexpr int kStripRows = 80;
+    const int gh = renderer.getDisplayHeight();
+    const int gwBytes = renderer.getDisplayWidthBytes();
+    const size_t planeBytes = static_cast<size_t>(gwBytes) * gh;
+    auto renderPlane = [&](const bool lsb, uint8_t* buf) {
+      renderer.setRenderMode(lsb ? GfxRenderer::GRAYSCALE_LSB : GfxRenderer::GRAYSCALE_MSB);
+      for (int y = 0; y < gh; y += kStripRows) {
+        const int rows = (gh - y < kStripRows) ? (gh - y) : kStripRows;
+        renderer.beginStripTarget(buf + static_cast<size_t>(y) * gwBytes, y, rows);
+        renderer.clearScreen(0x00);
+        renderGrayBody();
+        renderer.endStripTarget();
+      }
+    };
+
+    constexpr size_t kHeadroom = 60000;
+    constexpr size_t kMaxBlockReserve = 16 * 1024;
+    const auto fits = [planeBytes] {
+      return ESP.getFreeHeap() >= planeBytes + kHeadroom && ESP.getMaxAllocHeap() >= planeBytes + kMaxBlockReserve;
+    };
+    auto lsbBuf = (overlapRefresh && fits()) ? makeUniqueNoThrow<uint8_t[]>(planeBytes) : nullptr;
+    auto msbBuf = (lsbBuf && fits()) ? makeUniqueNoThrow<uint8_t[]>(planeBytes) : nullptr;
+
+    if (lsbBuf) {
+      renderPlane(true, lsbBuf.get());
+      if (msbBuf) renderPlane(false, msbBuf.get());
+      renderer.waitRefreshComplete();
+      renderer.writeGrayscalePlaneStrip(true, lsbBuf.get(), 0, gh);
+      if (msbBuf) {
+        renderer.writeGrayscalePlaneStrip(false, msbBuf.get(), 0, gh);
+      } else {
+        renderPlane(false, lsbBuf.get());
+        renderer.writeGrayscalePlaneStrip(false, lsbBuf.get(), 0, gh);
+      }
+      renderer.displayGrayBuffer();
+      renderer.setRenderMode(GfxRenderer::BW);
+      renderer.cleanupGrayscaleWithFrameBuffer();
+    } else {
+      auto scratch = makeUniqueNoThrow<uint8_t[]>(static_cast<size_t>(gwBytes) * kStripRows);
+      renderer.waitRefreshComplete();
+      if (scratch) {
+        renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
+        for (int y = 0; y < gh; y += kStripRows) {
+          const int rows = (gh - y < kStripRows) ? (gh - y) : kStripRows;
+          renderer.beginStripTarget(scratch.get(), y, rows);
+          renderer.clearScreen(0x00);
+          renderGrayBody();
+          renderer.endStripTarget();
+          renderer.writeGrayscalePlaneStrip(true, scratch.get(), y, rows);
+        }
+        renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
+        for (int y = 0; y < gh; y += kStripRows) {
+          const int rows = (gh - y < kStripRows) ? (gh - y) : kStripRows;
+          renderer.beginStripTarget(scratch.get(), y, rows);
+          renderer.clearScreen(0x00);
+          renderGrayBody();
+          renderer.endStripTarget();
+          renderer.writeGrayscalePlaneStrip(false, scratch.get(), y, rows);
+        }
+        renderer.displayGrayBuffer();
+        renderer.setRenderMode(GfxRenderer::BW);
+        renderer.cleanupGrayscaleWithFrameBuffer();
+      } else if (overlapRefresh || combinedBase) {
+        renderer.cleanupGrayscaleWithFrameBuffer();
+      }
+    }
+  } else if (useGray) {
+    ReaderUtils::displayBaseWithRefreshCycle(renderer, pagesUntilFullRefresh_);
+    ReaderUtils::renderAntiAliased(renderer, renderGrayBody);
+  } else {
+    ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh_);
+  }
+}
+
+void InstapaperActivity::closeArticle() {
+  // Persist the current reading position before leaving, then clear the resume
+  // marker because the reader deliberately returned to the queue.
+  saveProgress(/*writeToCard=*/true);
+  library_.saveResumeId(0);
+  {
+    // A paint still running reads these from the other core, and the next one
+    // is the queue's.
+    RenderLock lock(*this);
+    phase_ = Phase::Queue;
+    rowsFitted_ = false;
+    openId_ = 0;
+    needsInitialPlacement_ = false;
+    readerOverlayOpen_ = false;
+    cachedLines_.clear();
+    cachedLines_.shrink_to_fit();
+    cachedDocId_ = 0;
+    document_.clear();
+    document_.shrink_to_fit();
+    readerMeta_.clear();
+    readerMeta_.shrink_to_fit();
+    if (auto* fcm = renderer.getFontCacheManager()) {
+      fcm->releaseSdFontCaches();
     }
   }
-  openId_ = 0;
-  document_.clear();
-  document_.shrink_to_fit();
   showQueue();
+}
+
+int64_t InstapaperActivity::nextUnreadArticleId(const int64_t currentId) const {
+  std::vector<const instapaper::Article*> shown = instapaper::visible(library_.articles());
+  if (bridge_.oldestFirst) std::reverse(shown.begin(), shown.end());
+  if (shown.size() <= 1) return 0;
+  size_t curIdx = shown.size();
+  for (size_t i = 0; i < shown.size(); ++i) {
+    if (shown[i]->id == currentId) {
+      curIdx = i;
+      break;
+    }
+  }
+  const size_t start = curIdx < shown.size() ? curIdx + 1 : 0;
+  for (size_t step = 0; step < shown.size(); ++step) {
+    const instapaper::Article* candidate = shown[(start + step) % shown.size()];
+    if (candidate->id == currentId) continue;
+    if (candidate->renderable && library_.hasArticle(candidate->id)) return candidate->id;
+  }
+  return 0;
 }
 
 void InstapaperActivity::archiveCurrent() {
@@ -729,9 +1607,44 @@ void InstapaperActivity::archiveCurrent() {
   const int64_t id = openId_;
   if (id == 0) return;
   closeArticle();
+  archiveById(id);
+}
 
+void InstapaperActivity::archiveAndNext() {
+  const int64_t id = openId_;
+  if (id == 0) return;
+  const int64_t nextId = nextUnreadArticleId(id);
+  if (nextId == 0) {
+    archiveCurrent();
+    return;
+  }
+  saveProgress(/*writeToCard=*/false);
+  instapaper::Article* article = library_.find(id);
+  if (article != nullptr) {
+    article->archivePending = true;
+  }
+  library_.saveIndex();
+  progressDirtyOnCard_ = false;
+  library_.saveResumeId(0);
+  rowsFitted_ = false;
+  LOG_INF("INSTA", "archive pending for %lld; opening next %lld", static_cast<long long>(id),
+          static_cast<long long>(nextId));
+  // The archived article stays whole until openArticle() swaps the next one in,
+  // so a paint already under way never finds half of either.
+  openArticle(nextId);
+  if (phase_ != Phase::Reading) {
+    RenderLock lock(*this);
+    openId_ = 0;
+    document_.clear();
+    cachedLines_.clear();
+  }
+}
+
+void InstapaperActivity::archiveById(const int64_t id) {
+  if (id == 0) return;
   instapaper::Article* article = library_.find(id);
   if (article == nullptr) return;
+  if (library_.loadResumeId() == id) library_.saveResumeId(0);
   // Recorded here, sent on the next sync. The intent survives a reboot and is
   // re-sent until the bridge confirms it, which is safe because archiving an
   // already-archived bookmark is a no-op on Instapaper's side. The row
@@ -766,17 +1679,36 @@ void InstapaperActivity::undoArchive() {
 
 void InstapaperActivity::turnPage(const int delta) {
   if (phase_ != Phase::Reading || visibleLines_ == 0) return;
-  topLine_ = instapaper::turnedTopLine(topLine_, visibleLines_, lineCount_, delta);
+  const uint32_t nextTop = instapaper::turnedTopLine(topLine_, visibleLines_, lineCount_, delta);
+  if (nextTop == topLine_) return;
+  topLine_ = nextTop;
+  pageTurned_ = true;
+  // Kick off the render immediately; persist index.tsv once the user pauses
+  // paging (or immediately on close/sleep) so SD writes never add page latency.
   requestUpdate();
+  saveProgress(/*writeToCard=*/false);
+  if (progressDirtyOnCard_) progressSaveAtMs_ = millis() + 1500;
 }
 
 // --- Rendering -----------------------------------------------------------
 
 void InstapaperActivity::render(RenderLock&&) {
+  const bool reading = phase_ == Phase::Reading;
+  if (reading) {
+    applyReaderOrientation();
+  } else {
+    restorePortraitOrientation();
+  }
   renderer.clearScreen();
-  // The reading cut in the body slot. This app is a page of text, not a board,
-  // and at the 20px UI cut a 480px panel holds about 28 characters a line.
-  fui::GfxRendererTarget target = toybox::makeTarget(renderer, toybox::readingFaces());
+
+  int readerFont = toybox::kReadingFontId;
+  if (reading) {
+    const int settingFont = SETTINGS.getReaderFontId();
+    if (settingFont != 0) readerFont = settingFont;
+  }
+  const toybox::Faces faces =
+      reading ? toybox::Faces{NOTOSANS_12_FONT_ID, readerFont, readerFont} : toybox::readingFaces();
+  fui::GfxRendererTarget target = toybox::makeTarget(renderer, faces);
   const fui::DeviceContext device = target.deviceContext();
   const fui::ThemeTokens& tokens = toybox::themeTokens();
   const fui::InputSnapshot noInput{};
@@ -784,6 +1716,14 @@ void InstapaperActivity::render(RenderLock&&) {
   toybox::Frame frame(target, device, noInput, interactions_);
   toybox::Screen screen(frame);
 
+  fui::Rect grayBodyRect{};
+  fui::TextStyle grayBodyStyle{};
+  int16_t grayLineHeight = 0;
+  // Read once per paint: a page turned between the base and the grayscale
+  // passes would put one page's grays over another page's text.
+  uint32_t pageTop = 0;
+  bool overlayShown = false;
+  std::optional<FontCacheManager::PrewarmScope> prewarmScope;
   const char* what = "Instapaper";
 
   switch (phase_) {
@@ -849,95 +1789,112 @@ void InstapaperActivity::render(RenderLock&&) {
     }
 
     case Phase::Reading: {
-      // Measured here because measuring needs a draw target, and measured from
-      // the same rect the text is drawn into: readerBody() is the one function
-      // that owns that rectangle, so a page turn cannot skip a line and the
-      // progress sent to Instapaper is computed against what was really shown.
-      //
-      // It used to wrap the WHOLE article here, on every paint, and then
-      // buildReader() wrapped it again to draw one page of it. Opening a long
-      // read was slow and every page turn was slow again by exactly the same
-      // amount, which is what Mario reported. wrap_ wraps once per opening and
-      // hands both this count and the drawing the same answer; it re-wraps by
-      // itself if anything about the panel, the cut or the text moves under
-      // it, because a count that stopped describing the page would send a
-      // wrong reading position to a real account. See ToyboxWrappedText.h.
-      const fui::Rect body = instapaperui::readerBody(device);
-      const int16_t lineHeight = target.lineHeight(tokens.bodyText.font);
-      visibleLines_ = fui::textAreaVisibleLines(body, lineHeight);
-      instapaperui::ReaderBody bodyText;
-      bodyText.text = document_.c_str();
-      bodyText.style = tokens.bodyText;
-      bodyText.wrap = &wrap_;
-      const uint32_t measured = instapaperui::readerLineCount(target, device, bodyText);
+      const int16_t margin =
+          static_cast<int16_t>(std::max<int>(CrossPointSettings::SCREEN_MARGIN_MIN, SETTINGS.screenMargin));
+      const fui::Rect body = instapaperui::readerBody(device, margin);
+      const int16_t nativeLineHeight = target.lineHeight(tokens.bodyText.font);
+      const int spacedLineHeight = renderer.getLineHeight(readerFont, SETTINGS.getReaderLineCompression());
+      const int16_t lineHeight = static_cast<int16_t>(spacedLineHeight > 0 ? spacedLineHeight : nativeLineHeight);
+      // Match ChapterHtmlSlimParser: line spacing can be tighter than a TTF
+      // font's own advanceY (e.g. Andika), so reserve the bottom overhang so
+      // the last line's glyphs stay clear of the status strip.
+      const int16_t overhang = nativeLineHeight > lineHeight ? static_cast<int16_t>(nativeLineHeight - lineHeight) : 0;
+      const fui::Rect fitBody = body.height > overhang ? fui::makeRect(body.x, body.y, body.width,
+                                                                       static_cast<int16_t>(body.height - overhang))
+                                                       : body;
+      visibleLines_ = fui::textAreaVisibleLines(fitBody, lineHeight);
+      if (visibleLines_ == 0 && body.height > 0 && lineHeight > 0) visibleLines_ = 1;
 
-      if (lineCount_ == 0 && measured > 0) {
-        // First paint of this opening: put the reader back where they were.
-        // Placed here rather than in openArticle() because the line count does
-        // not exist until something has measured the text.
-        lineCount_ = measured;
+      ensureLineCache(readerFont, body.width);
+      lineCount_ = static_cast<uint32_t>(cachedLines_.size());
+
+      if (needsInitialPlacement_ && lineCount_ > 0) {
         const instapaper::Article* article = library_.find(openId_);
         if (article != nullptr) topLine_ = instapaper::topLineFor(article->progress, visibleLines_, lineCount_);
-      } else {
-        lineCount_ = measured;
+        needsInitialPlacement_ = false;
       }
+      pageTop = topLine_;
+      overlayShown = readerOverlayOpen_;
 
-      const instapaper::Pages pages = instapaper::pagesFor(topLine_, visibleLines_, lineCount_);
-      std::snprintf(pageLabel_, sizeof(pageLabel_), "%lu / %lu", static_cast<unsigned long>(pages.page),
-                    static_cast<unsigned long>(pages.count));
+      const auto sb = SETTINGS.statusBarSpec();
+      const instapaper::Pages pages = instapaper::pagesFor(pageTop, visibleLines_, lineCount_);
+      if (overlayShown && sb.showBookProgressPercent) {
+        const float pctFloat = instapaper::progressFor(pageTop, visibleLines_, lineCount_) * 100.0f;
+        const int pct = std::clamp(static_cast<int>(pctFloat + 0.5f), 0, 100);
+        std::snprintf(pageLabel_, sizeof(pageLabel_), "%lu / %lu  %d%%", static_cast<unsigned long>(pages.page),
+                      static_cast<unsigned long>(pages.count), pct);
+      } else {
+        std::snprintf(pageLabel_, sizeof(pageLabel_), "%lu / %lu", static_cast<unsigned long>(pages.page),
+                      static_cast<unsigned long>(pages.count));
+      }
 
       instapaperui::ReaderModel model;
       model.title = readerTitle_.c_str();
-      model.topLine = topLine_;
+      model.topLine = pageTop;
       model.pageLabel = pageLabel_;
-      model.canPagePrev = topLine_ > 0;
-      model.canPageNext = visibleLines_ > 0 && topLine_ + visibleLines_ < lineCount_;
-      // The count the PANEL was drawn from, which is not always `measured`
-      // above.
-      //
-      // The drawing is where a wrap that no longer describes this panel is
-      // caught: buildReader() goes through the same wrap, and the wrap throws
-      // its index away and rebuilds if the window disagrees with it. So on the
-      // one paint where that happens, `measured` above is the count of an
-      // article this panel is not showing -- and closeArticle() would compute
-      // the reading position from THAT and send it to a real Instapaper
-      // account. The fraction would be wrong on somebody's phone, with nothing
-      // on screen to say so, which is the exact failure the whole cache was
-      // built to avoid.
-      //
-      // A change asks for one more paint, because the page label and the
-      // forward control were computed from the old count too.
-      lineCount_ = instapaperui::buildReader(screen, model, bodyText);
-      if (lineCount_ != measured) {
-        LOG_INF("INSTA", "wrap changed under the paint: %lu lines, was %lu", static_cast<unsigned long>(lineCount_),
-                static_cast<unsigned long>(measured));
-        requestUpdate();
+      if (overlayShown) {
+        model.metaLabel = readerMeta_.empty() ? nullptr : readerMeta_.c_str();
+        if (sb.showBattery) {
+          model.showBattery = true;
+          const uint16_t pct = powerManager.getBatteryPercentage();
+          model.batteryPercent = static_cast<uint8_t>(pct > 100 ? 100 : pct);
+          model.batteryCharging = gpio.isUsbConnected();
+          if (sb.showBatteryPercent) {
+            std::snprintf(batteryLabel_, sizeof(batteryLabel_), "%u%%", static_cast<unsigned>(model.batteryPercent));
+            model.batteryLabel = batteryLabel_;
+          }
+        }
+        if (sb.showsClock() && halClock.isAvailable() &&
+            halClock.formatTime(clockLabel_, sizeof(clockLabel_), sb.clock12h)) {
+          model.clockLabel = clockLabel_;
+        }
       }
+      model.canPagePrev = pageTop > 0;
+      model.canPageNext = visibleLines_ > 0 && pageTop + visibleLines_ < lineCount_;
+      model.hasNextArticle = hasNextArticle_;
+      model.showOverlay = overlayShown;
+      model.margin = margin;
+
+      // Keep the prewarm scope alive across both drawCachedPage() and
+      // displayReaderPage() (including grayscale strip passes) so ~PrewarmScope
+      // does not clear the decompressed glyph cache before drawing begins.
+      if (auto* fcm = renderer.getFontCacheManager()) {
+        prewarmScope.emplace(*fcm);
+        drawCachedPage(target, body, tokens.bodyText, lineHeight, pageTop);
+        prewarmScope->endScanAndPrewarm();
+      }
+
+      drawCachedPage(target, body, tokens.bodyText, lineHeight, pageTop);
+      instapaperui::buildReaderChrome(screen, model);
+      grayBodyRect = body;
+      grayBodyStyle = tokens.bodyText;
+      grayLineHeight = lineHeight;
       what = "Instapaper reader";
       break;
     }
 
     case Phase::Queue: {
       if (!rowsFitted_) {
-        // Fit each title to the width the component will actually give it,
-        // breaking between words and marking what was dropped. Done once per
-        // change rather than per paint: the answer only moves when the queue
-        // or the fonts do.
+        // Build queue metadata once per change; title fitting is deferred to
+        // the visible window below so opening a 100+ article queue does not
+        // measure off-screen rows before painting page 1.
         library_.load();
-        const std::vector<const instapaper::Article*> shown = instapaper::visible(library_.articles());
+        std::vector<const instapaper::Article*> shown = instapaper::visible(library_.articles());
+        if (bridge_.oldestFirst) std::reverse(shown.begin(), shown.end());
         rowIds_.clear();
         rowLabels_.clear();
+        rowLabelFitted_.clear();
         rowSubtitles_.clear();
         rowValues_.clear();
         rows_.clear();
+        rowIds_.reserve(shown.size());
+        rowLabels_.resize(shown.size());
+        rowLabelFitted_.assign(shown.size(), 0);
+        rowSubtitles_.reserve(shown.size());
+        rowValues_.reserve(shown.size());
 
-        fui::TextStyle titleStyle = tokens.bodyText;
-        titleStyle.maxLines = 1;
-        const int16_t titleWidth = instapaperui::queueTitleWidth(target, device, tokens);
         for (const instapaper::Article* article : shown) {
           rowIds_.push_back(article->id);
-          const char* title = article->title.empty() ? article->domain.c_str() : article->title.c_str();
-          rowLabels_.push_back(toybox::fitLines(target, title, titleWidth, 1, titleStyle));
           char subtitle[64];
           std::snprintf(subtitle, sizeof(subtitle), "%u min%s%s", static_cast<unsigned>(article->minutes),
                         article->domain.empty() ? "" : ", ", article->domain.c_str());
@@ -959,10 +1916,11 @@ void InstapaperActivity::render(RenderLock&&) {
           fui::ListItem row;
           row.label = rowLabels_[i].c_str();
           row.subtitle = rowSubtitles_[i].c_str();
-          row.value = rowValues_[i].c_str();
+          row.value = rowValues_[i].empty() ? nullptr : rowValues_[i].c_str();
           row.actionValue = static_cast<int16_t>(i);
           rows_.push_back(row);
         }
+        fittedTitleWidth_ = 0;
 
         // The clock time and nothing else. "SYNCED 14:32" and "NEVER SYNCED"
         // both pushed INSTAPAPER off its own header band, and the renderer
@@ -990,7 +1948,26 @@ void InstapaperActivity::render(RenderLock&&) {
         // An empty label is right rather than a placeholder: a queue with
         // articles in it has synced by definition, so "never" only ever
         // appears beside an empty list that already says what to do.
-        if (bridge_.lastSyncAt > 0) {
+        // Show the total visible article count beside the last sync time in
+        // the header right slot ("115 | 14:32"). Measure against the actual
+        // header band width in smallText so narrow boards gracefully drop the
+        // clock time instead of pushing INSTAPAPER off the band.
+        const int visibleCount = static_cast<int>(rows_.size());
+        const int16_t titleW = target.measureText(tokens.titleText.font, "INSTAPAPER", tokens.titleText).width;
+        const int16_t rightRoom =
+            static_cast<int16_t>(device.width - 2 * toybox::kMargin - titleW - 2 * toybox::kGutter);
+        if (visibleCount > 0 && bridge_.lastSyncAt > 0) {
+          const time_t when = static_cast<time_t>(bridge_.lastSyncAt);
+          struct tm parts{};
+          localtime_r(&when, &parts);
+          std::snprintf(lastSyncLabel_, sizeof(lastSyncLabel_), "%d | %02d:%02d", visibleCount, parts.tm_hour,
+                        parts.tm_min);
+          if (target.measureText(tokens.smallText.font, lastSyncLabel_, tokens.smallText).width > rightRoom) {
+            std::snprintf(lastSyncLabel_, sizeof(lastSyncLabel_), "%d", visibleCount);
+          }
+        } else if (visibleCount > 0) {
+          std::snprintf(lastSyncLabel_, sizeof(lastSyncLabel_), "%d", visibleCount);
+        } else if (bridge_.lastSyncAt > 0) {
           const time_t when = static_cast<time_t>(bridge_.lastSyncAt);
           struct tm parts{};
           localtime_r(&when, &parts);
@@ -1012,6 +1989,48 @@ void InstapaperActivity::render(RenderLock&&) {
         if (topIndex_ < 0) topIndex_ = 0;
       }
 
+      // Fit only the rows visible on this page, caching each fitted title so
+      // revisiting a page never re-measures it.
+      if (!rows_.empty()) {
+        const int16_t titleWidth = instapaperui::queueTitleWidth(target, device, tokens, /*hasArchiveColumn=*/true);
+        const int16_t bareTitleWidth =
+            instapaperui::queueTitleWidth(target, device, tokens, /*hasArchiveColumn=*/true, /*hasValue=*/false);
+        if (fittedTitleWidth_ != titleWidth) {
+          std::fill(rowLabelFitted_.begin(), rowLabelFitted_.end(), 0);
+          fittedTitleWidth_ = titleWidth;
+        }
+        const size_t firstVis = topIndex_ > 0 ? static_cast<size_t>(topIndex_) : 0;
+        const size_t countVis = static_cast<size_t>(visibleRows_ > 0 ? visibleRows_ : 1);
+        const size_t lastVis = std::min(rows_.size(), firstVis + countVis);
+        bool anyUnfitted = false;
+        for (size_t i = firstVis; i < lastVis; ++i) {
+          if (!rowLabelFitted_[i]) {
+            anyUnfitted = true;
+            break;
+          }
+        }
+        if (anyUnfitted) {
+          library_.load();
+          fui::TextStyle titleStyle = tokens.bodyText;
+          titleStyle.maxLines = 1;
+          for (size_t i = firstVis; i < lastVis; ++i) {
+            if (rowLabelFitted_[i]) continue;
+            const instapaper::Article* article = library_.find(rowIds_[i]);
+            const char* title = (article != nullptr && !article->title.empty())
+                                    ? article->title.c_str()
+                                    : (article != nullptr ? article->domain.c_str() : "");
+            const int16_t room = rowValues_[i].empty() ? bareTitleWidth : titleWidth;
+            if (target.measureText(titleStyle.font, title, titleStyle).width <= room) {
+              rowLabels_[i] = title;
+            } else {
+              rowLabels_[i] = toybox::fitLines(target, title, room, 1, titleStyle);
+            }
+            rows_[i].label = rowLabels_[i].c_str();
+            rowLabelFitted_[i] = 1;
+          }
+        }
+      }
+
       instapaperui::QueueModel model;
       model.items = rows_.empty() ? nullptr : rows_.data();
       model.count = static_cast<int>(rows_.size());
@@ -1029,6 +2048,8 @@ void InstapaperActivity::render(RenderLock&&) {
       // unpaired reader this stays null and the footer is exactly what it was:
       // a full-width SYNC that starts pairing.
       model.accountIcon = bridge_.paired ? &icon_account_32 : nullptr;
+      model.archiveIcon = &icon_tick_24;
+      model.sortLabel = rows_.size() > 1 ? (bridge_.oldestFirst ? "OLD" : "NEW") : nullptr;
       instapaperui::buildQueue(screen, model);
       what = "Instapaper queue";
       break;
@@ -1050,10 +2071,13 @@ void InstapaperActivity::render(RenderLock&&) {
   // oversight -- but do not reach for them to explain a key: on the queue the
   // side keys page the list, and the only thing that said otherwise was an
   // inverted row pretending to be a cursor, which is gone.
-  const bool reading = phase_ == Phase::Reading;
   const auto labels = mappedInput.mapLabels("Back", "", reading ? "Prev" : "Up", reading ? "Next" : "Down");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  renderer.displayBuffer();
+  if (reading) {
+    displayReaderPage(target, grayBodyRect, grayBodyStyle, grayLineHeight, pageTop, overlayShown);
+  } else {
+    renderer.displayBuffer();
+  }
 
   // Stamped AFTER the panel has been written, so the settle window measures
   // from when a person could first have seen this screen rather than from when

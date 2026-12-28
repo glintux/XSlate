@@ -66,6 +66,7 @@ class InstapaperActivity final : public Activity {
   // The next thing the loop should do. One step per pass; see decision 2.
   enum class Step : uint8_t {
     None,
+    JoinWifi,
     PairStart,
     PairPoll,
     SyncStart,
@@ -74,6 +75,9 @@ class InstapaperActivity final : public Activity {
   };
 
   void onWifiChosen(bool connected);
+  void launchWifiPicker(bool autoConnect = true);
+  void releaseQueueMemory();
+  bool doJoinWifi();
   // Announce on screen, then act on the following pass.
   void request(Step next, const char* busyMessage);
   void needNetwork(Step next, const char* busyMessage);
@@ -84,10 +88,25 @@ class InstapaperActivity final : public Activity {
   bool doSyncPoll();
   bool doDownload();
   void finishSync();
+  std::string formatSyncSummary(bool includeWithheld) const;
+  void showSyncFailure(const std::string& message);
 
-  void openArticle(int64_t id);
+  void openArticle(int64_t id, bool persistResume = true);
   void closeArticle();
+  void saveProgress(bool writeToCard);
+  void flushProgressToCard();
+  void ensureLineCache(int fontId, int16_t width);
+  void drawCachedPage(freeink::ui::DrawTarget& target, const freeink::ui::Rect& rect,
+                      const freeink::ui::TextStyle& style, int16_t lineHeight, uint32_t firstLine) const;
+  void displayReaderPage(freeink::ui::DrawTarget& target, const freeink::ui::Rect& bodyRect,
+                         const freeink::ui::TextStyle& bodyStyle, int16_t lineHeight, uint32_t firstLine,
+                         bool overlayShown);
+  void applyReaderOrientation();
+  void restorePortraitOrientation();
+  int64_t nextUnreadArticleId(int64_t currentId) const;
   void archiveCurrent();
+  void archiveAndNext();
+  void archiveById(int64_t id);
   void undoArchive();
   void turnPage(int delta);
   void showNotice(const char* headline, std::string message, bool unreadable = false);
@@ -118,12 +137,26 @@ class InstapaperActivity final : public Activity {
   std::string pendingUser_;
 
   // A sync, in flight.
+  struct PendingDownload {
+    int64_t id = 0;
+    std::string hash;
+    uint32_t bytes = 0;
+  };
   std::string jobId_;
-  instapaper::SyncSummary summary_;
-  std::vector<int64_t> toDownload_;
+  std::vector<PendingDownload> toDownload_;
   size_t downloadIndex_ = 0;
   int downloaded_ = 0;
   int downloadFailures_ = 0;
+  int lastArchived_ = 0;
+  int lastFailed_ = 0;
+  int lastWithheld_ = 0;
+  size_t lastQueueCount_ = 0;
+  int syncCycle_ = 0;
+  int totalDownloaded_ = 0;
+  int totalArchived_ = 0;
+  int totalSentPositions_ = 0;
+  Step afterWifiStep_ = Step::None;
+  const char* afterWifiMessage_ = "";
   // When contact with the bridge was first lost, or 0 while polls are getting
   // through. See doSyncPoll: the job outlives a lost packet, so the sync does.
   uint32_t pollMissedSinceMs_ = 0;
@@ -138,19 +171,34 @@ class InstapaperActivity final : public Activity {
   // Reading.
   int64_t openId_ = 0;
   std::string document_;
-  // The article wrapped to the reader's width, kept between paints. It holds
-  // no copy of the document and re-wraps itself whenever the panel, the cut or
-  // the text stops matching what it wrapped; see ToyboxWrappedText.h for why
-  // that is probed rather than announced.
-  toybox::WrappedText wrap_;
   std::string readerTitle_;
+  std::string readerMeta_;
   uint32_t topLine_ = 0;
   uint32_t lineCount_ = 0;
   uint16_t visibleLines_ = 0;
-  // "%lu / %lu", sized from that format rather than from the page counts a
-  // reasonable article produces.
-  static constexpr int kPageLabelCap = 2 * toybox::kULongChars + toybox::literalChars(" / ") + 1;
+  struct LineSpan {
+    uint32_t start = 0;
+    uint16_t len = 0;
+  };
+  std::vector<LineSpan> cachedLines_;
+  int64_t cachedDocId_ = 0;
+  int cachedFontId_ = 0;
+  int16_t cachedBodyWidth_ = 0;
+
+  bool needsInitialPlacement_ = false;
+  // Set by turnPage(), cleared per opening: see instapaper::positionWorthSaving().
+  bool pageTurned_ = false;
+  bool readerOverlayOpen_ = false;
+  bool hasNextArticle_ = false;
+  bool progressDirtyOnCard_ = false;
+  unsigned long progressSaveAtMs_ = 0;
+  int pagesUntilFullRefresh_ = 0;
+  // "%lu / %lu  %d%%", sized from the longest format this buffer carries.
+  static constexpr int kPageLabelCap = 2 * toybox::kULongChars + toybox::kIntChars + toybox::literalChars(" /   %") + 1;
   char pageLabel_[kPageLabelCap] = "";
+  static constexpr int kBatteryLabelCap = toybox::kUIntChars + toybox::literalChars("%") + 1;
+  char batteryLabel_[kBatteryLabelCap] = "";
+  char clockLabel_[16] = "";
 
   // The article ARCHIVE was last pressed on, while it can still be taken back:
   // until the next sync carries the intent up, until another article is
@@ -166,13 +214,17 @@ class InstapaperActivity final : public Activity {
   // copies. Rebuilt whenever the queue changes.
   std::vector<int64_t> rowIds_;
   std::vector<std::string> rowLabels_;
+  std::vector<uint8_t> rowLabelFitted_;
   std::vector<std::string> rowSubtitles_;
   std::vector<std::string> rowValues_;
   std::vector<freeink::ui::ListItem> rows_;
+  int16_t fittedTitleWidth_ = 0;
   bool rowsFitted_ = false;
   int topIndex_ = 0;
   int visibleRows_ = 0;
-  char lastSyncLabel_[24] = "";
+  static constexpr int kHeaderMetaCap =
+      toybox::kIntChars + toybox::literalChars(" | ") + 2 * toybox::kIntChars + toybox::literalChars(":") + 1;
+  char lastSyncLabel_[kHeaderMetaCap] = "";
 
   Phase phase_ = Phase::Queue;
   Step step_ = Step::None;

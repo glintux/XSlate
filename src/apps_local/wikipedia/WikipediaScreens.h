@@ -28,10 +28,11 @@ enum : fui::ActionId {
   ActionInstall = 9,   // the search screen's "get Wikipedia" row
   ActionRetry = 10,
   ActionBack = 11,
-  ActionClear = 12,     // clear the query
-  ActionField = 13,     // the field itself: raises the keyboard where it is hidden
-  ActionMore = 14,      // the contents list's next window
-  ActionPrevious = 15,  // the article band's way back: the previous article, or the search
+  ActionClear = 12,        // clear the query
+  ActionField = 13,        // the field itself: raises the keyboard where it is hidden
+  ActionMore = 14,         // the contents list's next window
+  ActionPrevious = 15,     // the article band's way back: the previous article, or the search
+  ActionClearRecent = 18,  // the RECENT caption's CLEAR: empties the trail
 };
 
 constexpr int kMaxResults = 8;
