@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -76,6 +77,16 @@ class WasmAppActivity final : public Activity {
   bool ensureWifi();
 
  private:
+  // Touch sample ring buffer (populated outside RenderLock in loop()).
+  struct TouchSample {
+    int16_t x = 0;
+    int16_t y = 0;
+    uint8_t flags = 0;  // 1=down, 2=move, 4=up
+  };
+  static constexpr uint8_t kTouchRingCap = 64;
+  void pushTouchSample(int16_t x, int16_t y, uint8_t flags);
+  bool popTouchSample(int32_t& x, int32_t& y, int32_t& flags);
+
   bool loadAndInitWasm();
   void teardownWasm();
   void setError(const char* stage, const char* detail);
@@ -117,6 +128,13 @@ class WasmAppActivity final : public Activity {
 
   std::string errorTitle_;
   std::string errorDetail_;
+
+  TouchSample touchRing_[kTouchRingCap]{};
+  std::atomic<uint8_t> touchHead_{0};
+  std::atomic<uint8_t> touchTail_{0};
+  bool touchWasDown_ = false;
+  int16_t touchLastX_ = -1;
+  int16_t touchLastY_ = -1;
 
   toybox::Interactions interactions_;
 };

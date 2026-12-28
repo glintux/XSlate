@@ -116,7 +116,7 @@ clang++ --target=wasm32 -nostdlib -fno-builtin -Os -std=c++17 -fno-exceptions -f
 | :--- | :--- |
 | **Display & Chrome** | `gfx_screen_w()`, `gfx_screen_h()`, `gfx_clear(black)`, `gfx_pixel(x,y,b)`, `gfx_line(x0,y0,x1,y1,b)`, `gfx_rect(x,y,w,h,stroke,b)`, `gfx_fill_rect(x,y,w,h,b)`, `gfx_header_band(title)`, `gfx_commit(mode)` |
 | **Fonts & Metrics** | `gfx_text_w(font, str)`, `gfx_draw_caps_centered(font, x, y, h, str, black)`, `gfx_font_metric(font, metric)` (`TILE=0`, `UI=1`, `LARGE=2`, `HUGE=3`) |
-| **Input** | `input_was_pressed(btn)`, `input_was_released(btn)`, `input_is_pressed(btn)`, `input_was_touch_down(&x,&y)`, `input_was_tapped(&x,&y)`, `input_swallow_touch()` |
+| **Input** | `input_was_pressed(btn)`, `input_was_released(btn)`, `input_is_pressed(btn)`, `input_was_touch_down(&x,&y)`, `input_was_tapped(&x,&y)`, `input_is_touch_held(&x,&y)`, `input_pop_touch_sample(&x,&y,&flags)` *(flags: `1=down`, `2=move`, `4=up`; buffered outside `RenderLock`)*, `input_swallow_touch()` |
 | **Storage** (`"storage"`) | `fs_read(name, buf, cap)`, `fs_write(name, buf, len)` *(jailed to `/.crosspoint/app-data/<id>/`, max 64 KB/file)* |
 | **Network** (`"network"`) | `net_is_connected()` *(on a tap or button press, joins the saved Wi-Fi network first; see below)*, `net_last_status()`, `net_http_get(url, out_buf, cap)` *(streams up to 32 KB over HTTPS/HTTP into guest memory)* |
 | **System** | `sys_millis()`, `sys_seed()`, `sys_is_eego_a4()`, `sys_request_update()`, `sys_prevent_sleep(on)`, `sys_leave()`, `sys_log(msg)` |

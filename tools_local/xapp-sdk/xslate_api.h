@@ -80,6 +80,10 @@ XSLATE_IMPORT(input_is_pressed) int32_t input_is_pressed(int32_t btn);
 XSLATE_IMPORT(input_was_tapped) int32_t input_was_tapped(int32_t* out_x, int32_t* out_y);
 XSLATE_IMPORT(input_was_touch_down) int32_t input_was_touch_down(int32_t* out_x, int32_t* out_y);
 XSLATE_IMPORT(input_swallow_touch) void input_swallow_touch(void);
+XSLATE_IMPORT(input_is_touch_held) int32_t input_is_touch_held(int32_t* out_x, int32_t* out_y);
+// Pops buffered touch sample captured outside RenderLock (flags: 1=down, 2=move, 4=up).
+XSLATE_IMPORT(input_pop_touch_sample)
+int32_t input_pop_touch_sample(int32_t* out_x, int32_t* out_y, int32_t* out_flags);
 XSLATE_IMPORT(input_was_swipe) int32_t input_was_swipe(void);  // 0=None, 1=Up, 2=Down, 3=Left, 4=Right
 
 // Sandboxed Storage (jailed to /.crosspoint/app-data/<id>/, up to 512 KB/file)

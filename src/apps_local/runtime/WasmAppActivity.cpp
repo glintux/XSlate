@@ -266,7 +266,7 @@ m3ApiRawFunction(host_gfx_blit_1bpp) {
   m3ApiGetArg(int32_t, x);
   m3ApiGetArg(int32_t, y);
   m3ApiGetArg(int32_t, black);
-  if (w <= 0 || h <= 0 || w > 512 || h > 512) m3ApiSuccess();
+  if (w <= 0 || h <= 0 || w > 800 || h > 800) m3ApiSuccess();
   const uint32_t stride = static_cast<uint32_t>((w + 7) / 8);
   m3ApiCheckMem(bits, stride * static_cast<uint32_t>(h));
   auto* app = hostOf(runtime);
@@ -434,6 +434,41 @@ m3ApiRawFunction(host_input_swallow_touch) {
   auto* app = hostOf(runtime);
   app->input().swallowCurrentTouch();
   m3ApiSuccess();
+}
+
+m3ApiRawFunction(host_input_is_touch_held) {
+  m3ApiReturnType(int32_t);
+  m3ApiGetArgMem(int32_t*, outX);
+  m3ApiGetArgMem(int32_t*, outY);
+  m3ApiCheckMem(outX, sizeof(int32_t));
+  m3ApiCheckMem(outY, sizeof(int32_t));
+  auto* app = hostOf(runtime);
+  int x = 0;
+  int y = 0;
+  if (!app->input().isScreenTouchHeld(x, y)) {
+    m3ApiReturn(0);
+  }
+  *outX = static_cast<int32_t>(x);
+  *outY = static_cast<int32_t>(y);
+  m3ApiReturn(1);
+}
+
+m3ApiRawFunction(host_input_pop_touch_sample) {
+  m3ApiReturnType(int32_t);
+  m3ApiGetArgMem(int32_t*, outX);
+  m3ApiGetArgMem(int32_t*, outY);
+  m3ApiGetArgMem(int32_t*, outFlags);
+  m3ApiCheckMem(outX, sizeof(int32_t));
+  m3ApiCheckMem(outY, sizeof(int32_t));
+  m3ApiCheckMem(outFlags, sizeof(int32_t));
+  int32_t x = 0, y = 0, flags = 0;
+  if (!hostOf(runtime)->popTouchSample(x, y, flags)) {
+    m3ApiReturn(0);
+  }
+  *outX = x;
+  *outY = y;
+  *outFlags = flags;
+  m3ApiReturn(1);
 }
 
 m3ApiRawFunction(host_input_was_swipe) {
@@ -984,6 +1019,8 @@ M3Result linkXSlateApi(IM3Module mod) {
   if ((r = link("input_was_tapped", "i(ii)", host_input_was_tapped))) return r;
   if ((r = link("input_was_touch_down", "i(ii)", host_input_was_touch_down))) return r;
   if ((r = link("input_swallow_touch", "v()", host_input_swallow_touch))) return r;
+  if ((r = link("input_is_touch_held", "i(ii)", host_input_is_touch_held))) return r;
+  if ((r = link("input_pop_touch_sample", "i(iii)", host_input_pop_touch_sample))) return r;
   if ((r = link("input_was_swipe", "i()", host_input_was_swipe))) return r;
 
   if ((r = link("fs_read", "i(iii)", host_fs_read))) return r;
@@ -1186,6 +1223,25 @@ int32_t WasmAppActivity::readImuAccelMg(int32_t out3[3]) const {
   return halTiltSensor.readAccelMg(out3) ? 1 : 0;
 }
 
+void WasmAppActivity::pushTouchSample(const int16_t x, const int16_t y, const uint8_t flags) {
+  const uint8_t head = touchHead_.load(std::memory_order_relaxed);
+  const uint8_t next = static_cast<uint8_t>((head + 1) % kTouchRingCap);
+  if (next == touchTail_.load(std::memory_order_acquire)) return;  // ring full
+  touchRing_[head] = {x, y, flags};
+  touchHead_.store(next, std::memory_order_release);
+}
+
+bool WasmAppActivity::popTouchSample(int32_t& x, int32_t& y, int32_t& flags) {
+  const uint8_t tail = touchTail_.load(std::memory_order_relaxed);
+  if (tail == touchHead_.load(std::memory_order_acquire)) return false;
+  const TouchSample s = touchRing_[tail];
+  touchTail_.store(static_cast<uint8_t>((tail + 1) % kTouchRingCap), std::memory_order_release);
+  x = s.x;
+  y = s.y;
+  flags = s.flags;
+  return true;
+}
+
 std::unique_ptr<Activity> WasmAppActivity::create(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                                   const xapp::Manifest& manifest) {
   return makeUniqueNoThrow<WasmAppActivity>(renderer, mappedInput, manifest);
@@ -1370,7 +1426,37 @@ void WasmAppActivity::loop() {
                         anyBtnEdge(MappedInputManager::Button::Down);
   int tx = 0;
   int ty = 0;
-  const bool hasTouch = mappedInput.isScreenTouchHeld(tx, ty) || mappedInput.wasScreenTouchReleased();
+  const bool touchDownEdge = mappedInput.wasScreenTouchPressed(tx, ty);
+  int hx = 0;
+  int hy = 0;
+  const bool touchHeld = mappedInput.isScreenTouchHeld(hx, hy);
+  const bool touchUpEdge = mappedInput.wasScreenTouchReleased();
+  // Capture stroke points BEFORE acquiring RenderLock so fast drags keep
+  // collecting smooth samples while the e-ink display refreshes.
+  if (touchDownEdge) {
+    touchWasDown_ = true;
+    touchLastX_ = static_cast<int16_t>(tx);
+    touchLastY_ = static_cast<int16_t>(ty);
+    pushTouchSample(touchLastX_, touchLastY_, 1);
+  } else if (touchHeld) {
+    const int16_t cx = static_cast<int16_t>(hx);
+    const int16_t cy = static_cast<int16_t>(hy);
+    if (!touchWasDown_) {
+      touchWasDown_ = true;
+      touchLastX_ = cx;
+      touchLastY_ = cy;
+      pushTouchSample(cx, cy, 1);
+    } else if (std::abs(cx - touchLastX_) >= 2 || std::abs(cy - touchLastY_) >= 2) {
+      touchLastX_ = cx;
+      touchLastY_ = cy;
+      pushTouchSample(cx, cy, 2);
+    }
+  }
+  if (touchUpEdge && touchWasDown_) {
+    touchWasDown_ = false;
+    pushTouchSample(touchLastX_, touchLastY_, 4);
+  }
+  const bool hasTouch = touchDownEdge || touchHeld || touchUpEdge;
 
   bool shouldLeave = false;
   bool shouldOpenKb = false;
