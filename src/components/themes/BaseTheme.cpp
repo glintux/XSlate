@@ -931,11 +931,11 @@ const char* formatSlotText(char* buf, size_t bufSize, const uint8_t slot, const 
       }
       return buf;
     case CrossPointSettings::STATUS_BAR_SLOT_BOOK_PERCENT:
-      snprintf(buf, bufSize, "%.0f%%", ctx.bookProgress);
+      snprintf(buf, bufSize, "%d%%", static_cast<int>(ctx.bookProgress + 0.5f));
       return buf;
     case CrossPointSettings::STATUS_BAR_SLOT_PAGE_AND_PERCENT:
       showEstimate = ctx.pageCountEstimated;
-      snprintf(buf, bufSize, "%d/%d  %.0f%%", ctx.currentPage, ctx.pageCount, ctx.bookProgress);
+      snprintf(buf, bufSize, "%d/%d  %d%%", ctx.currentPage, ctx.pageCount, static_cast<int>(ctx.bookProgress + 0.5f));
       return buf;
     case CrossPointSettings::STATUS_BAR_SLOT_CLOCK:
       if (halClock.isAvailable() && halClock.formatTime(buf, bufSize, sb.clock12h)) {
