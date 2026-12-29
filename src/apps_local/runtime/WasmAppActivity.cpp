@@ -46,9 +46,7 @@ constexpr size_t kMaxWasmFileBytes = 2 * 1024 * 1024;
 constexpr size_t kMaxAppDataFileBytes = 512 * 1024;
 constexpr size_t kMaxHttpResponseBytes = 32 * 1024;
 
-inline WasmAppActivity* hostOf(IM3Runtime runtime) {
-  return static_cast<WasmAppActivity*>(m3_GetUserData(runtime));
-}
+inline WasmAppActivity* hostOf(IM3Runtime runtime) { return static_cast<WasmAppActivity*>(m3_GetUserData(runtime)); }
 
 int fontIdFromCode(const int32_t code) {
   switch (code) {
@@ -66,7 +64,7 @@ int fontIdFromCode(const int32_t code) {
 }
 
 int32_t fontCutMetric(const int32_t code, const int32_t which) {
-  const auto& cut = (code == 1) ? toybox::kUiCut
+  const auto& cut = (code == 1)   ? toybox::kUiCut
                     : (code == 2) ? toybox::kLargeCut
                     : (code == 3) ? toybox::kHugeCut
                                   : toybox::kTileCut;
@@ -125,8 +123,8 @@ bool isSafeDataFile(const char* name) {
   if (len > 48) return false;
   for (size_t i = 0; i < len; ++i) {
     const char c = name[i];
-    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
-                    c == '-' || c == '_';
+    const bool ok =
+        (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
     if (!ok) return false;
   }
   if (std::strstr(name, "..") != nullptr) return false;
@@ -239,8 +237,12 @@ m3ApiRawFunction(host_gfx_circle) {
     app->gfx().drawPixel(cx + y, cy - x, black != 0);
     app->gfx().drawPixel(cx + x, cy - y, black != 0);
     ++y;
-    if (err < 0) err += 2 * y + 1;
-    else { --x; err += 2 * (y - x) + 1; }
+    if (err < 0)
+      err += 2 * y + 1;
+    else {
+      --x;
+      err += 2 * (y - x) + 1;
+    }
   }
   m3ApiSuccess();
 }
@@ -339,8 +341,10 @@ m3ApiRawFunction(host_gfx_commit) {
   m3ApiGetArg(int32_t, mode);
   auto* app = hostOf(runtime);
   HalDisplay::RefreshMode rm = HalDisplay::FAST_REFRESH;
-  if (mode == 1) rm = HalDisplay::HALF_REFRESH;
-  else if (mode == 2) rm = HalDisplay::FULL_REFRESH;
+  if (mode == 1)
+    rm = HalDisplay::HALF_REFRESH;
+  else if (mode == 2)
+    rm = HalDisplay::FULL_REFRESH;
   app->gfx().displayBuffer(rm);
   app->markCommitted();
   m3ApiSuccess();
@@ -598,7 +602,7 @@ m3ApiRawFunction(host_sys_local_date) {
   m3ApiReturnType(int32_t);
   m3ApiGetArgMem(int32_t*, out6);
   m3ApiCheckMem(out6, 6 * sizeof(int32_t));
-  struct tm t {};
+  struct tm t{};
   bool ok = halClock.localTime(t);
   if (!ok) {
     const time_t now = std::time(nullptr);
@@ -622,7 +626,7 @@ m3ApiRawFunction(host_sys_local_date) {
 
 m3ApiRawFunction(host_sys_unix_time) {
   m3ApiReturnType(int32_t);
-  struct tm t {};
+  struct tm t{};
   if (halClock.localTime(t)) {
     m3ApiReturn(static_cast<int32_t>(std::mktime(&t)));
   }
@@ -681,8 +685,7 @@ m3ApiRawFunction(host_sys_has_plugin) {
   }
   for (size_t i = 0; i < PluginLocations::ROOT_COUNT; ++i) {
     const std::string base = std::string(PluginLocations::ROOTS[i]) + "/" + idBuf;
-    if (Storage.exists((base + "/manifest.json").c_str()) ||
-        Storage.exists((base + "/plugin.js").c_str())) {
+    if (Storage.exists((base + "/manifest.json").c_str()) || Storage.exists((base + "/plugin.js").c_str())) {
       m3ApiReturn(1);
     }
   }
@@ -701,8 +704,8 @@ m3ApiRawFunction(host_sys_set_sleep_agenda) {
   // without overwriting each other. SleepActivity stacks the cards. An empty text removes the app's card.
   std::string id = app->manifest().id;
   for (char& c : id) {
-    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
-                    c == '-' || c == '_';
+    const bool ok =
+        (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
     if (!ok) c = '_';
   }
   if (id.empty() || id[0] == '.') id.insert(0, "app");
@@ -799,9 +802,8 @@ m3ApiRawFunction(host_net_http_get) {
 
   const size_t maxBytes = std::min<size_t>(ucap - 1, kMaxHttpResponseBytes);
   size_t received = 0;
-  const bool ok = HttpDownloader::fetchUrl(
-      url,
-      [outBuf, maxBytes, &received](const uint8_t* data, const size_t len) -> bool {
+  const bool ok =
+      HttpDownloader::fetchUrl(url, [outBuf, maxBytes, &received](const uint8_t* data, const size_t len) -> bool {
         if (!data || len == 0) return true;
         const size_t avail = maxBytes - received;
         const size_t take = std::min(avail, len);
@@ -1152,9 +1154,7 @@ int32_t WasmAppActivity::linkUpdate() {
   }
 }
 
-int32_t WasmAppActivity::linkIsFirst() const {
-  return (linkActive_ && linkSession_ && linkSession_->isHost()) ? 1 : 0;
-}
+int32_t WasmAppActivity::linkIsFirst() const { return (linkActive_ && linkSession_ && linkSession_->isHost()) ? 1 : 0; }
 
 int32_t WasmAppActivity::linkPeerName(char* out, const int32_t cap) const {
   if (!out || cap <= 0) return 0;
@@ -1378,8 +1378,8 @@ bool WasmAppActivity::loadAndInitWasm() {
   }
 
   running_ = true;
-  LOG_INF(kLogTag, "Started %s (%u bytes wasm, %u KB mem cap)", manifest_.id.c_str(),
-          static_cast<unsigned>(wasmSize_), static_cast<unsigned>(manifest_.memoryKb));
+  LOG_INF(kLogTag, "Started %s (%u bytes wasm, %u KB mem cap)", manifest_.id.c_str(), static_cast<unsigned>(wasmSize_),
+          static_cast<unsigned>(manifest_.memoryKb));
   return true;
 }
 
@@ -1449,10 +1449,8 @@ void WasmAppActivity::loop() {
   };
   const bool hasInput = anyBtnEdge(MappedInputManager::Button::Back) ||
                         anyBtnEdge(MappedInputManager::Button::Confirm) ||
-                        anyBtnEdge(MappedInputManager::Button::Left) ||
-                        anyBtnEdge(MappedInputManager::Button::Right) ||
-                        anyBtnEdge(MappedInputManager::Button::Up) ||
-                        anyBtnEdge(MappedInputManager::Button::Down);
+                        anyBtnEdge(MappedInputManager::Button::Left) || anyBtnEdge(MappedInputManager::Button::Right) ||
+                        anyBtnEdge(MappedInputManager::Button::Up) || anyBtnEdge(MappedInputManager::Button::Down);
   int tx = 0;
   int ty = 0;
   const bool touchDownEdge = mappedInput.wasScreenTouchPressed(tx, ty);
@@ -1573,8 +1571,10 @@ void WasmAppActivity::renderErrorScreen() {
         probe.push_back(text[pos + len]);
         if (text[pos + len] == ' ') lastSpace = len;
         if (renderer.getTextWidth(fontId, probe.c_str()) > w) {
-          if (lastSpace != std::string::npos && lastSpace > 0) len = lastSpace;
-          else if (len == 0) len = 1;
+          if (lastSpace != std::string::npos && lastSpace > 0)
+            len = lastSpace;
+          else if (len == 0)
+            len = 1;
           break;
         }
         ++len;

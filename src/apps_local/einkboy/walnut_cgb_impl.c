@@ -9,12 +9,12 @@
 #pragma GCC optimize("O2")
 #endif
 
-#include "walnut_cgb_color.h"
-#include "walnut_cgb_port.h"
-
 #include <setjmp.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "walnut_cgb_color.h"
+#include "walnut_cgb_port.h"
 
 #ifndef SIMULATOR
 #include <esp_heap_caps.h>
@@ -64,13 +64,13 @@
 
 struct WalnutCgbContext {
   struct gb_s gb;
-  const uint8_t *rom;
+  const uint8_t* rom;
   size_t rom_size;
-  uint8_t *cart_ram;
+  uint8_t* cart_ram;
   size_t cart_ram_size;
   WalnutCgbLineCallback line_callback;
   WalnutCgbFatalCallback fatal_callback;
-  void *user;
+  void* user;
   WalnutCgbLuminanceCache luminance;
   int state_in_internal_ram;
   int fatal_occurred;
@@ -79,48 +79,48 @@ struct WalnutCgbContext {
   uint8_t grayscale_line[160];
 };
 
-static struct WalnutCgbContext *context_from_gb(struct gb_s *gb) {
-  return gb ? (struct WalnutCgbContext *)gb->direct.priv : NULL;
+static struct WalnutCgbContext* context_from_gb(struct gb_s* gb) {
+  return gb ? (struct WalnutCgbContext*)gb->direct.priv : NULL;
 }
 
-static uint8_t walnut_rom_read(struct gb_s *gb, const uint_fast32_t address) {
-  const struct WalnutCgbContext *ctx = (const struct WalnutCgbContext *)gb->direct.priv;
+static uint8_t walnut_rom_read(struct gb_s* gb, const uint_fast32_t address) {
+  const struct WalnutCgbContext* ctx = (const struct WalnutCgbContext*)gb->direct.priv;
   return address < ctx->rom_size ? ctx->rom[address] : 0xFF;
 }
 
-static uint16_t walnut_rom_read16(struct gb_s *gb, const uint_fast32_t address) {
-  const struct WalnutCgbContext *ctx = (const struct WalnutCgbContext *)gb->direct.priv;
+static uint16_t walnut_rom_read16(struct gb_s* gb, const uint_fast32_t address) {
+  const struct WalnutCgbContext* ctx = (const struct WalnutCgbContext*)gb->direct.priv;
   if (address + 2U <= ctx->rom_size) {
-    const uint8_t *p = ctx->rom + address;
+    const uint8_t* p = ctx->rom + address;
     return (uint16_t)(p[0] | (uint16_t)(p[1] << 8));
   }
   return (uint16_t)(walnut_rom_read(gb, address) | (uint16_t)(walnut_rom_read(gb, address + 1U) << 8));
 }
 
-static uint32_t walnut_rom_read32(struct gb_s *gb, const uint_fast32_t address) {
-  const struct WalnutCgbContext *ctx = (const struct WalnutCgbContext *)gb->direct.priv;
+static uint32_t walnut_rom_read32(struct gb_s* gb, const uint_fast32_t address) {
+  const struct WalnutCgbContext* ctx = (const struct WalnutCgbContext*)gb->direct.priv;
   if (address + 4U <= ctx->rom_size) {
-    const uint8_t *p = ctx->rom + address;
+    const uint8_t* p = ctx->rom + address;
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
   }
   return (uint32_t)walnut_rom_read(gb, address) | ((uint32_t)walnut_rom_read(gb, address + 1U) << 8) |
          ((uint32_t)walnut_rom_read(gb, address + 2U) << 16) | ((uint32_t)walnut_rom_read(gb, address + 3U) << 24);
 }
 
-static uint8_t walnut_cart_ram_read(struct gb_s *gb, const uint_fast32_t address) {
-  struct WalnutCgbContext *ctx = context_from_gb(gb);
+static uint8_t walnut_cart_ram_read(struct gb_s* gb, const uint_fast32_t address) {
+  struct WalnutCgbContext* ctx = context_from_gb(gb);
   if (!ctx || !ctx->cart_ram || address >= ctx->cart_ram_size) return 0xFF;
   return ctx->cart_ram[address];
 }
 
-static void walnut_cart_ram_write(struct gb_s *gb, const uint_fast32_t address, const uint8_t value) {
-  struct WalnutCgbContext *ctx = context_from_gb(gb);
+static void walnut_cart_ram_write(struct gb_s* gb, const uint_fast32_t address, const uint8_t value) {
+  struct WalnutCgbContext* ctx = context_from_gb(gb);
   if (!ctx || !ctx->cart_ram || address >= ctx->cart_ram_size) return;
   ctx->cart_ram[address] = value;
 }
 
-static void walnut_lcd_draw_line(struct gb_s *gb, const uint8_t *pixels, const uint_fast8_t line) {
-  struct WalnutCgbContext *ctx = context_from_gb(gb);
+static void walnut_lcd_draw_line(struct gb_s* gb, const uint8_t* pixels, const uint_fast8_t line) {
+  struct WalnutCgbContext* ctx = context_from_gb(gb);
   if (!ctx || !pixels || line >= 144U || !ctx->line_callback) return;
 
   if (gb->cgb.cgbMode) {
@@ -133,8 +133,8 @@ static void walnut_lcd_draw_line(struct gb_s *gb, const uint8_t *pixels, const u
   ctx->line_callback(ctx->user, ctx->grayscale_line, line);
 }
 
-static void walnut_core_error(struct gb_s *gb, const enum gb_error_e error, const uint16_t address) {
-  struct WalnutCgbContext *ctx = context_from_gb(gb);
+static void walnut_core_error(struct gb_s* gb, const enum gb_error_e error, const uint16_t address) {
+  struct WalnutCgbContext* ctx = context_from_gb(gb);
   if (!ctx) return;
   ctx->fatal_occurred = 1;
   if (ctx->fatal_callback) ctx->fatal_callback(ctx->user, (int)error, address);
@@ -144,7 +144,7 @@ static void walnut_core_error(struct gb_s *gb, const enum gb_error_e error, cons
   }
 }
 
-static void *walnut_alloc_state(size_t size, int *in_internal_ram) {
+static void* walnut_alloc_state(size_t size, int* in_internal_ram) {
   *in_internal_ram = 0;
 #ifdef SIMULATOR
   *in_internal_ram = 1;
@@ -154,7 +154,7 @@ static void *walnut_alloc_state(size_t size, int *in_internal_ram) {
   if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= size + WALNUT_CGB_INTERNAL_RESERVE_BYTES &&
       heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >=
           size + WALNUT_CGB_INTERNAL_BLOCK_MARGIN_BYTES) {
-    void *memory = heap_caps_calloc(1, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    void* memory = heap_caps_calloc(1, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (memory) {
       *in_internal_ram = 1;
       return memory;
@@ -165,7 +165,7 @@ static void *walnut_alloc_state(size_t size, int *in_internal_ram) {
 #endif
 }
 
-static void *walnut_alloc_psram(size_t size) {
+static void* walnut_alloc_psram(size_t size) {
 #ifdef SIMULATOR
   return calloc(1, size);
 #else
@@ -173,7 +173,7 @@ static void *walnut_alloc_psram(size_t size) {
 #endif
 }
 
-static void walnut_free_mem(void *ptr) {
+static void walnut_free_mem(void* ptr) {
   if (!ptr) return;
 #ifdef SIMULATOR
   free(ptr);
@@ -182,11 +182,9 @@ static void walnut_free_mem(void *ptr) {
 #endif
 }
 
-WalnutCgbContext *walnut_cgb_create(const uint8_t *rom, size_t rom_size,
-                                     WalnutCgbLineCallback line_callback,
-                                     WalnutCgbFatalCallback fatal_callback,
-                                     void *user, int *init_result) {
-  struct WalnutCgbContext *ctx;
+WalnutCgbContext* walnut_cgb_create(const uint8_t* rom, size_t rom_size, WalnutCgbLineCallback line_callback,
+                                    WalnutCgbFatalCallback fatal_callback, void* user, int* init_result) {
+  struct WalnutCgbContext* ctx;
   size_t save_size = 0;
   enum gb_init_error_e result;
   int in_internal_ram = 0;
@@ -194,7 +192,7 @@ WalnutCgbContext *walnut_cgb_create(const uint8_t *rom, size_t rom_size,
   if (init_result) *init_result = WALNUT_CGB_INIT_OUT_OF_MEMORY;
   if (!rom || rom_size < 0x150U || !line_callback) return NULL;
 
-  ctx = (struct WalnutCgbContext *)walnut_alloc_state(sizeof(*ctx), &in_internal_ram);
+  ctx = (struct WalnutCgbContext*)walnut_alloc_state(sizeof(*ctx), &in_internal_ram);
   if (!ctx) return NULL;
   ctx->state_in_internal_ram = in_internal_ram;
   ctx->rom = rom;
@@ -203,8 +201,8 @@ WalnutCgbContext *walnut_cgb_create(const uint8_t *rom, size_t rom_size,
   ctx->fatal_callback = fatal_callback;
   ctx->user = user;
 
-  result = walnut_core_init(&ctx->gb, walnut_rom_read, walnut_rom_read16, walnut_rom_read32,
-                            walnut_cart_ram_read, walnut_cart_ram_write, walnut_core_error, ctx);
+  result = walnut_core_init(&ctx->gb, walnut_rom_read, walnut_rom_read16, walnut_rom_read32, walnut_cart_ram_read,
+                            walnut_cart_ram_write, walnut_core_error, ctx);
   if (result != GB_INIT_NO_ERROR) {
     if (init_result) *init_result = (int)result;
     walnut_free_mem(ctx);
@@ -217,7 +215,7 @@ WalnutCgbContext *walnut_cgb_create(const uint8_t *rom, size_t rom_size,
     return NULL;
   }
   if (save_size > 0) {
-    ctx->cart_ram = (uint8_t *)walnut_alloc_psram(save_size);
+    ctx->cart_ram = (uint8_t*)walnut_alloc_psram(save_size);
     if (!ctx->cart_ram) {
       if (init_result) *init_result = WALNUT_CGB_INIT_OUT_OF_MEMORY;
       walnut_free_mem(ctx);
@@ -230,10 +228,10 @@ WalnutCgbContext *walnut_cgb_create(const uint8_t *rom, size_t rom_size,
   {
     size_t i;
     for (i = 0; i < 32U; ++i) {
-      const uint16_t bg = (uint16_t)(ctx->gb.cgb.BGPalette[2U * i] |
-                                     ((uint16_t)ctx->gb.cgb.BGPalette[2U * i + 1U] << 8));
-      const uint16_t obj = (uint16_t)(ctx->gb.cgb.OAMPalette[2U * i] |
-                                      ((uint16_t)ctx->gb.cgb.OAMPalette[2U * i + 1U] << 8));
+      const uint16_t bg =
+          (uint16_t)(ctx->gb.cgb.BGPalette[2U * i] | ((uint16_t)ctx->gb.cgb.BGPalette[2U * i + 1U] << 8));
+      const uint16_t obj =
+          (uint16_t)(ctx->gb.cgb.OAMPalette[2U * i] | ((uint16_t)ctx->gb.cgb.OAMPalette[2U * i + 1U] << 8));
       ctx->gb.cgb.fixPalette[i] = bgr555_to_rgb565_accurate(bg);
       ctx->gb.cgb.fixPalette[0x20U + i] = bgr555_to_rgb565_accurate(obj);
     }
@@ -244,29 +242,23 @@ WalnutCgbContext *walnut_cgb_create(const uint8_t *rom, size_t rom_size,
   return ctx;
 }
 
-void walnut_cgb_destroy(WalnutCgbContext *context) {
+void walnut_cgb_destroy(WalnutCgbContext* context) {
   if (!context) return;
   if (context->cart_ram) walnut_free_mem(context->cart_ram);
   walnut_free_mem(context);
 }
 
-size_t walnut_cgb_save_size(const WalnutCgbContext *context) {
-  return context ? context->cart_ram_size : 0U;
-}
+size_t walnut_cgb_save_size(const WalnutCgbContext* context) { return context ? context->cart_ram_size : 0U; }
 
-uint8_t *walnut_cgb_save_ram(WalnutCgbContext *context) {
-  return context ? context->cart_ram : NULL;
-}
+uint8_t* walnut_cgb_save_ram(WalnutCgbContext* context) { return context ? context->cart_ram : NULL; }
 
-int walnut_cgb_state_in_internal_ram(const WalnutCgbContext *context) {
+int walnut_cgb_state_in_internal_ram(const WalnutCgbContext* context) {
   return context ? context->state_in_internal_ram : 0;
 }
 
-int walnut_cgb_has_fatal_error(const WalnutCgbContext *context) {
-  return context ? context->fatal_occurred : 0;
-}
+int walnut_cgb_has_fatal_error(const WalnutCgbContext* context) { return context ? context->fatal_occurred : 0; }
 
-void walnut_cgb_run_frame_ex(WalnutCgbContext *context, int draw_lines) {
+void walnut_cgb_run_frame_ex(WalnutCgbContext* context, int draw_lines) {
   if (!context || context->fatal_occurred) return;
   context->gb.direct.frame_skip = 1;
   context->gb.display.frame_skip_count = draw_lines ? 1 : 0;
@@ -277,25 +269,23 @@ void walnut_cgb_run_frame_ex(WalnutCgbContext *context, int draw_lines) {
   context->has_frame_jmp = 0;
 }
 
-void walnut_cgb_run_frame(WalnutCgbContext *context) {
-  walnut_cgb_run_frame_ex(context, 1);
-}
+void walnut_cgb_run_frame(WalnutCgbContext* context) { walnut_cgb_run_frame_ex(context, 1); }
 
-void walnut_cgb_set_joypad(WalnutCgbContext *context, uint8_t active_low_joypad) {
+void walnut_cgb_set_joypad(WalnutCgbContext* context, uint8_t active_low_joypad) {
   if (context) context->gb.direct.joypad = active_low_joypad;
 }
 
-void walnut_cgb_set_rtc(WalnutCgbContext *context, const struct tm *time_info) {
+void walnut_cgb_set_rtc(WalnutCgbContext* context, const struct tm* time_info) {
   if (context && time_info) walnut_core_set_rtc(&context->gb, time_info);
 }
 
-void walnut_cgb_get_rtc(const WalnutCgbContext *context, uint8_t real5[5], uint8_t latched5[5]) {
+void walnut_cgb_get_rtc(const WalnutCgbContext* context, uint8_t real5[5], uint8_t latched5[5]) {
   if (!context) return;
   if (real5) memcpy(real5, context->gb.rtc_real.bytes, 5U);
   if (latched5) memcpy(latched5, context->gb.rtc_latched.bytes, 5U);
 }
 
-void walnut_cgb_set_rtc_raw(WalnutCgbContext *context, const uint8_t real5[5], const uint8_t latched5[5]) {
+void walnut_cgb_set_rtc_raw(WalnutCgbContext* context, const uint8_t real5[5], const uint8_t latched5[5]) {
   static const uint8_t kRtcMask[5] = {0x3FU, 0x3FU, 0x1FU, 0xFFU, 0xC1U};
   size_t i;
   if (!context) return;
@@ -307,36 +297,34 @@ void walnut_cgb_set_rtc_raw(WalnutCgbContext *context, const uint8_t real5[5], c
   }
 }
 
-void walnut_cgb_clear_rtc_counter(WalnutCgbContext *context) {
+void walnut_cgb_clear_rtc_counter(WalnutCgbContext* context) {
   if (context) context->gb.counter.rtc_count = 0;
 }
 
-void walnut_cgb_get_rom_name(WalnutCgbContext *context, char *title) {
+void walnut_cgb_get_rom_name(WalnutCgbContext* context, char* title) {
   if (context && title) walnut_core_get_rom_name(&context->gb, title);
 }
 
-size_t walnut_cgb_state_size(const WalnutCgbContext *context) {
-  return context ? sizeof(struct gb_s) : 0U;
-}
+size_t walnut_cgb_state_size(const WalnutCgbContext* context) { return context ? sizeof(struct gb_s) : 0U; }
 
-int walnut_cgb_save_state(const WalnutCgbContext *context, uint8_t *out, size_t out_size) {
+int walnut_cgb_save_state(const WalnutCgbContext* context, uint8_t* out, size_t out_size) {
   if (!context || !out || out_size < sizeof(struct gb_s)) return 0;
   memcpy(out, &context->gb, sizeof(struct gb_s));
   return 1;
 }
 
-int walnut_cgb_load_state(WalnutCgbContext *context, const uint8_t *in, size_t in_size) {
-  uint8_t (*rom_read)(struct gb_s *, const uint_fast32_t);
-  uint16_t (*rom_read16)(struct gb_s *, const uint_fast32_t);
-  uint32_t (*rom_read32)(struct gb_s *, const uint_fast32_t);
-  uint8_t (*ram_read)(struct gb_s *, const uint_fast32_t);
-  void (*ram_write)(struct gb_s *, const uint_fast32_t, const uint8_t);
-  void (*gb_err)(struct gb_s *, const enum gb_error_e, const uint16_t);
-  void (*serial_tx)(struct gb_s *, const uint8_t);
-  enum gb_serial_rx_ret_e (*serial_rx)(struct gb_s *, uint8_t *);
-  uint8_t (*bootrom_read)(struct gb_s *, const uint_fast16_t);
-  void (*lcd_draw)(struct gb_s *, const uint8_t *, const uint_fast8_t);
-  void *priv;
+int walnut_cgb_load_state(WalnutCgbContext* context, const uint8_t* in, size_t in_size) {
+  uint8_t (*rom_read)(struct gb_s*, const uint_fast32_t);
+  uint16_t (*rom_read16)(struct gb_s*, const uint_fast32_t);
+  uint32_t (*rom_read32)(struct gb_s*, const uint_fast32_t);
+  uint8_t (*ram_read)(struct gb_s*, const uint_fast32_t);
+  void (*ram_write)(struct gb_s*, const uint_fast32_t, const uint8_t);
+  void (*gb_err)(struct gb_s*, const enum gb_error_e, const uint16_t);
+  void (*serial_tx)(struct gb_s*, const uint8_t);
+  enum gb_serial_rx_ret_e (*serial_rx)(struct gb_s*, uint8_t*);
+  uint8_t (*bootrom_read)(struct gb_s*, const uint_fast16_t);
+  void (*lcd_draw)(struct gb_s*, const uint8_t*, const uint_fast8_t);
+  void* priv;
   size_t i;
 
   if (!context || !in || in_size != sizeof(struct gb_s)) return 0;
@@ -372,10 +360,10 @@ int walnut_cgb_load_state(WalnutCgbContext *context, const uint8_t *in, size_t i
   context->has_frame_jmp = 0;
 
   for (i = 0; i < 32U; ++i) {
-    const uint16_t bg = (uint16_t)(context->gb.cgb.BGPalette[2U * i] |
-                                   ((uint16_t)context->gb.cgb.BGPalette[2U * i + 1U] << 8));
-    const uint16_t obj = (uint16_t)(context->gb.cgb.OAMPalette[2U * i] |
-                                    ((uint16_t)context->gb.cgb.OAMPalette[2U * i + 1U] << 8));
+    const uint16_t bg =
+        (uint16_t)(context->gb.cgb.BGPalette[2U * i] | ((uint16_t)context->gb.cgb.BGPalette[2U * i + 1U] << 8));
+    const uint16_t obj =
+        (uint16_t)(context->gb.cgb.OAMPalette[2U * i] | ((uint16_t)context->gb.cgb.OAMPalette[2U * i + 1U] << 8));
     context->gb.cgb.fixPalette[i] = bgr555_to_rgb565_accurate(bg);
     context->gb.cgb.fixPalette[0x20U + i] = bgr555_to_rgb565_accurate(obj);
   }
@@ -387,4 +375,4 @@ int walnut_cgb_load_state(WalnutCgbContext *context, const uint8_t *in, size_t i
   return 1;
 }
 
-#endif  /* defined(BOARD_HAS_PSRAM) || defined(SIMULATOR) */
+#endif /* defined(BOARD_HAS_PSRAM) || defined(SIMULATOR) */

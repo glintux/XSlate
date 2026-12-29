@@ -138,10 +138,14 @@ bool parseManifestJson(const char* json, const size_t len, Manifest& out) {
     for (const JsonVariantConst v : doc["permissions"].as<JsonArrayConst>()) {
       const char* perm = v.as<const char*>();
       if (!perm) continue;
-      if (std::strcmp(perm, "storage") == 0) m.permStorage = true;
-      else if (std::strcmp(perm, "prevent_sleep") == 0) m.permPreventSleep = true;
-      else if (std::strcmp(perm, "network") == 0) m.permNetwork = true;
-      else if (std::strcmp(perm, "nearby") == 0) m.permNearby = true;
+      if (std::strcmp(perm, "storage") == 0)
+        m.permStorage = true;
+      else if (std::strcmp(perm, "prevent_sleep") == 0)
+        m.permPreventSleep = true;
+      else if (std::strcmp(perm, "network") == 0)
+        m.permNetwork = true;
+      else if (std::strcmp(perm, "nearby") == 0)
+        m.permNearby = true;
     }
   }
 
@@ -153,9 +157,8 @@ bool parseManifestJson(const char* json, const size_t len, Manifest& out) {
   if (!isSafeFileName(entry) || !isSafeFileName(icon)) return false;
   m.entry = entry;
   m.icon = icon;
-  if (m.category != Category::Plugin &&
-      (explicitDessen || endsWithIgnoreCase(m.entry, ".dvm") || endsWithIgnoreCase(m.entry, ".ds") ||
-       endsWithIgnoreCase(m.entry, ".bin"))) {
+  if (m.category != Category::Plugin && (explicitDessen || endsWithIgnoreCase(m.entry, ".dvm") ||
+                                         endsWithIgnoreCase(m.entry, ".ds") || endsWithIgnoreCase(m.entry, ".bin"))) {
     m.runtime = Runtime::Dessen;
   } else {
     m.runtime = Runtime::Wasm;
@@ -238,8 +241,8 @@ bool installXappZip(const std::string& zipPath, Manifest* outManifest) {
     return false;
   }
 
-  const char* catRoot = (m.category == Category::Plugin) ? kPluginsDir
-                        : ((m.category == Category::App) ? kToolsDir : kGamesDir);
+  const char* catRoot =
+      (m.category == Category::Plugin) ? kPluginsDir : ((m.category == Category::App) ? kToolsDir : kGamesDir);
   const std::string targetDir = std::string(catRoot) + "/" + m.id;
   Storage.mkdir(targetDir.c_str(), true);
 
@@ -342,8 +345,8 @@ int extractPendingZips() {
 
 std::vector<Manifest> scanInstalled(const Category category) {
   std::vector<Manifest> result;
-  const char* root = (category == Category::Plugin) ? kPluginsDir
-                     : ((category == Category::App) ? kToolsDir : kGamesDir);
+  const char* root =
+      (category == Category::Plugin) ? kPluginsDir : ((category == Category::App) ? kToolsDir : kGamesDir);
   HalFile dir = Storage.open(root);
   if (!dir || !dir.isDirectory()) return result;
 
@@ -421,8 +424,8 @@ bool verifyFileSha256(const std::string& filePath, const std::string& expectedHe
 
 bool uninstallApp(const Category category, const std::string& id) {
   if (!isSafeId(id)) return false;
-  const char* root = (category == Category::Plugin) ? kPluginsDir
-                     : ((category == Category::App) ? kToolsDir : kGamesDir);
+  const char* root =
+      (category == Category::Plugin) ? kPluginsDir : ((category == Category::App) ? kToolsDir : kGamesDir);
   const std::string dirPath = std::string(root) + "/" + id;
   HalFile dir = Storage.open(dirPath.c_str());
   if (!dir || !dir.isDirectory()) return false;
@@ -450,8 +453,7 @@ bool isPluginInstalled(const std::string& pluginId) {
   if (!isSafeId(pluginId)) return false;
   for (size_t i = 0; i < PluginLocations::ROOT_COUNT; ++i) {
     const std::string base = std::string(PluginLocations::ROOTS[i]) + "/" + pluginId;
-    if (Storage.exists((base + "/manifest.json").c_str()) ||
-        Storage.exists((base + "/plugin.js").c_str())) {
+    if (Storage.exists((base + "/manifest.json").c_str()) || Storage.exists((base + "/plugin.js").c_str())) {
       return true;
     }
   }

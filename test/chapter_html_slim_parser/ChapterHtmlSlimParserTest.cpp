@@ -1,8 +1,8 @@
 #include <Epub.h>
 #include <Epub/Page.h>
 #include <Epub/converters/ImageDimsProbe.h>
-#include <GfxRenderer.h>
 #include <Epub/parsers/AnchorTextOffset.h>
+#include <GfxRenderer.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -2613,8 +2613,8 @@ TEST(ParagraphIndentation, AppliesBookStyleIndentAndPreservesHangingIndent) {
     style.textIndent = cssIndent;
     ParsedText text(false, false, style, PARAGRAPH_INDENT_BOOK_STYLE);
     text.addWord("Hello", EpdFontFamily::REGULAR);
-    text.layoutAndExtractLines(
-        renderer, 0, 200, [&](std::unique_ptr<TextBlock> line, auto) { EXPECT_EQ(line->wordXpos(0), cssIndent); });
+    text.layoutAndExtractLines(renderer, 0, 200,
+                               [&](std::unique_ptr<TextBlock> line, auto) { EXPECT_EQ(line->wordXpos(0), cssIndent); });
   }
   BlockStyle undefStyle;
   undefStyle.alignment = CssTextAlign::Left;
@@ -2622,8 +2622,8 @@ TEST(ParagraphIndentation, AppliesBookStyleIndentAndPreservesHangingIndent) {
   undefStyle.textIndent = 18;
   ParsedText undefText(false, false, undefStyle, PARAGRAPH_INDENT_BOOK_STYLE);
   undefText.addWord("Hello", EpdFontFamily::REGULAR);
-  undefText.layoutAndExtractLines(
-      renderer, 0, 200, [&](std::unique_ptr<TextBlock> line, auto) { EXPECT_EQ(line->wordXpos(0), 0); });
+  undefText.layoutAndExtractLines(renderer, 0, 200,
+                                  [&](std::unique_ptr<TextBlock> line, auto) { EXPECT_EQ(line->wordXpos(0), 0); });
 }
 
 TEST(TextSpacingLayout, TrackingSeparatesCjkTokensAndScalesWordSpaces) {
@@ -2901,7 +2901,6 @@ TEST(TextDecorationPosition, UnderlineStaysBelowBaseline) {
   });
 }
 
-
 TEST_F(ChapterHtmlSlimParserTest, SpanFootnoteTargetsResolveToTheirPage) {
   constexpr int NOTES = 40;
   std::string html = "<html><head><title>Notes</title></head><body>";
@@ -2964,7 +2963,6 @@ TEST_F(ChapterHtmlSlimParserTest, AnchorBeforeByteOrderMarkResolvesToItsPage) {
   ASSERT_TRUE(offset.has_value());
   EXPECT_EQ(*offset, pageStarts[1]);
 }
-
 
 namespace {
 

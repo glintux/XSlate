@@ -690,8 +690,8 @@ void EinkBoyActivity::handleSettingsAction(const freeink::ui::ActionEvent& event
 
 void EinkBoyActivity::openSettings(const bool fromGame) {
   settingsFromGame = fromGame;
-  settingsSelected = fromGame ? static_cast<int>(einkboyui::SettingRow::Scope)
-                              : static_cast<int>(einkboyui::SettingRow::Orientation);
+  settingsSelected =
+      fromGame ? static_cast<int>(einkboyui::SettingRow::Scope) : static_cast<int>(einkboyui::SettingRow::Orientation);
   if (!fromGame) {
     loadSettingsProfile(false);
     settingsScopePerGame = false;
@@ -2031,8 +2031,8 @@ bool EinkBoyActivity::loadSave(bool* loadedRtcFooter) {
     }
   }
 
-  LOG_INF(TAG, "Loaded save: %u/%u bytes (file=%u)", static_cast<unsigned>(offset),
-          static_cast<unsigned>(cartRamSize), static_cast<unsigned>(fileSize));
+  LOG_INF(TAG, "Loaded save: %u/%u bytes (file=%u)", static_cast<unsigned>(offset), static_cast<unsigned>(cartRamSize),
+          static_cast<unsigned>(fileSize));
   return true;
 }
 

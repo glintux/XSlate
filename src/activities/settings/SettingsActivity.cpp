@@ -29,7 +29,6 @@
 #include "MappedInputManager.h"
 #include "OpdsServerListActivity.h"
 #include "OtaUpdateActivity.h"
-#include "apps_local/runtime/AppStoreActivity.h"
 #include "SdCardFontSystem.h"
 #include "SdFirmwareUpdateActivity.h"
 #include "SettingsList.h"
@@ -38,6 +37,7 @@
 #include "TextSettingsActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/util/IntervalSelectionActivity.h"
+#include "apps_local/runtime/AppStoreActivity.h"
 #include "components/UITheme.h"
 #include "components/UIThemeTokens.h"
 #include "components/UiAppHelpers.h"
@@ -91,8 +91,7 @@ bool belongsToControlsGroup(const SettingInfo& setting, ControlsGroup group) {
     case ControlsGroup::Side:
       return shared || field == &CrossPointSettings::sideButtonLayout ||
              field == &CrossPointSettings::sideButtonFollowOrientation ||
-             field == &CrossPointSettings::sideButtonLongPress ||
-             field == &CrossPointSettings::sideButtonComboAction;
+             field == &CrossPointSettings::sideButtonLongPress || field == &CrossPointSettings::sideButtonComboAction;
     case ControlsGroup::Touch:
       return field == &CrossPointSettings::touchReaderControls || field == &CrossPointSettings::pageTurnGesture ||
              field == &CrossPointSettings::previousPageGesture || field == &CrossPointSettings::showReaderMenu ||

@@ -29,11 +29,11 @@ constexpr StrId TAB_NAME_IDS[] = {StrId::STR_FONT, StrId::STR_SIZE, StrId::STR_L
 constexpr StrId LAYOUT_ROW_NAME_IDS[] = {
     StrId::STR_LINE_SPACING,          StrId::STR_WORD_SPACING, StrId::STR_CHARACTER_SPACING, StrId::STR_EXTRA_SPACING,
     StrId::STR_PARAGRAPH_INDENTATION, StrId::STR_ALIGNMENT,    StrId::STR_SCREEN_MARGIN};
-constexpr StrId STYLE_ROW_NAME_IDS[] = {StrId::STR_FOCUS_READING, StrId::STR_HYPHENATION_NO_PREVIEW,
-                                        StrId::STR_EMBEDDED_STYLE_NO_PREVIEW, StrId::STR_TEXT_AA_NO_PREVIEW,
-                                        StrId::STR_TEXT_DARKNESS,
+constexpr StrId STYLE_ROW_NAME_IDS[] = {
+    StrId::STR_FOCUS_READING,      StrId::STR_HYPHENATION_NO_PREVIEW, StrId::STR_EMBEDDED_STYLE_NO_PREVIEW,
+    StrId::STR_TEXT_AA_NO_PREVIEW, StrId::STR_TEXT_DARKNESS,
 #if CROSSPOINT_VECTOR_FONTS
-                                        StrId::STR_PUBLISHER_FONTS
+    StrId::STR_PUBLISHER_FONTS
 #endif
 };
 constexpr StrId TEXT_DARKNESS_IDS[] = {StrId::STR_NORMAL, StrId::STR_DARK, StrId::STR_DARKER};
@@ -243,8 +243,7 @@ void TextSettingsActivity::buildScreen(UiScreen& screen) {
         break;
       case Tab::Style:
         if (i == static_cast<int>(StyleRow::TextDarkness)) {
-          const size_t idx =
-              SETTINGS.textDarkness < std::size(TEXT_DARKNESS_IDS) ? SETTINGS.textDarkness : size_t{0};
+          const size_t idx = SETTINGS.textDarkness < std::size(TEXT_DARKNESS_IDS) ? SETTINGS.textDarkness : size_t{0};
           rowValues_[i] = I18N.get(TEXT_DARKNESS_IDS[idx]);
         }
 #if CROSSPOINT_VECTOR_FONTS
@@ -523,10 +522,9 @@ void TextSettingsActivity::confirmStyleRow(int row) {
       SETTINGS.textAntiAliasing = !SETTINGS.textAntiAliasing;
       break;
     case StyleRow::TextDarkness: {
-      const int cur =
-          SETTINGS.textDarkness < std::size(TEXT_DARKNESS_IDS) ? SETTINGS.textDarkness : 0;
-      optionPopup_.show(StrId::STR_TEXT_DARKNESS, TEXT_DARKNESS_IDS,
-                        static_cast<int>(std::size(TEXT_DARKNESS_IDS)), cur, [](int idx) {
+      const int cur = SETTINGS.textDarkness < std::size(TEXT_DARKNESS_IDS) ? SETTINGS.textDarkness : 0;
+      optionPopup_.show(StrId::STR_TEXT_DARKNESS, TEXT_DARKNESS_IDS, static_cast<int>(std::size(TEXT_DARKNESS_IDS)),
+                        cur, [](int idx) {
                           SETTINGS.textDarkness = static_cast<uint8_t>(idx);
                           SETTINGS.saveToFile();
                         });

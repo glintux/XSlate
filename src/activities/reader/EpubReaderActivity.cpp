@@ -30,8 +30,6 @@
 #include "BookFontSystem.h"
 #include "BookSearchActivity.h"
 #include "BookStatsActivity.h"
-#include "ImageZoomActivity.h"
-#include "activities/util/KeyboardEntryActivity.h"
 #include "BookmarkEntry.h"
 #include "ChapterBuildGate.h"
 #include "ClipSelectionActivity.h"
@@ -46,6 +44,7 @@
 #include "EpubReaderFootnoteSelectActivity.h"
 #include "EpubReaderPercentSelectionActivity.h"
 #include "EpubReaderUtils.h"
+#include "ImageZoomActivity.h"
 #include "KOReaderCredentialStore.h"
 #include "KOReaderDocumentId.h"
 #include "KOReaderSyncActivity.h"
@@ -65,6 +64,7 @@
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/settings/TextSettingsActivity.h"
 #include "activities/util/FrontlightPanelActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "apps_local/companion/CompanionClient.h"
 #include "clippings/ClippingText.h"
 #include "clippings/ClippingsManager.h"
@@ -406,11 +406,10 @@ void EpubReaderActivity::openReaderMenu() {
   const int bookProgressPercent = bookPercentFor(position);
 
   startActivityForResult(
-      std::make_unique<EpubReaderMenuActivity>(renderer, mappedInput, epub->getTitle(), position.displayPage(),
-                                               position.totalPages, bookProgressPercent, SETTINGS.orientation,
-                                               !currentPageFootnotes.empty(), !cachedBookmarks.empty(),
-                                               CLIPPINGS.hasClippings(), selectedMenuAction, bookSettings.enabled,
-                                               !currentPageImagePxcPath.empty()),
+      std::make_unique<EpubReaderMenuActivity>(
+          renderer, mappedInput, epub->getTitle(), position.displayPage(), position.totalPages, bookProgressPercent,
+          SETTINGS.orientation, !currentPageFootnotes.empty(), !cachedBookmarks.empty(), CLIPPINGS.hasClippings(),
+          selectedMenuAction, bookSettings.enabled, !currentPageImagePxcPath.empty()),
       [this](const ActivityResult& result) {
         const auto& menu = std::get<MenuResult>(result.data);
 
@@ -706,9 +705,9 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
         vocabulary.series = vocabularyMetadata->series;
         vocabulary.seriesIndex = vocabularyMetadata->seriesIndex;
       }
-      auto lookup = makeUniqueNoThrow<DictionaryWordSelectActivity>(
-          renderer, mappedInput, std::move(page), left + lookupMargin, top + lookupMargin, clipping.text,
-          std::move(vocabulary));
+      auto lookup =
+          makeUniqueNoThrow<DictionaryWordSelectActivity>(renderer, mappedInput, std::move(page), left + lookupMargin,
+                                                          top + lookupMargin, clipping.text, std::move(vocabulary));
       if (!lookup) {
         LOG_ERR("CLIP", "OOM: dictionary lookup activity");
         requestUpdate();
@@ -1633,30 +1632,28 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
     }
     case EpubReaderMenuActivity::MenuAction::SEARCH_IN_BOOK: {
       if (!epub) break;
-      startActivityForResult(
-          std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH_IN_BOOK), "", 64,
-                                                  InputType::Text),
-          [this, progressChangeResultHandler](const ActivityResult& kbResult) {
-            if (kbResult.isCancelled) {
-              requestUpdate();
-              return;
-            }
-            const std::string q = std::get<KeyboardResult>(kbResult.data).text;
-            if (q.empty()) {
-              requestUpdate();
-              return;
-            }
-            startActivityForResult(
-                std::make_unique<BookSearchActivity>(renderer, mappedInput, epub, q),
-                progressChangeResultHandler);
-          });
+      startActivityForResult(std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH_IN_BOOK), "",
+                                                                     64, InputType::Text),
+                             [this, progressChangeResultHandler](const ActivityResult& kbResult) {
+                               if (kbResult.isCancelled) {
+                                 requestUpdate();
+                                 return;
+                               }
+                               const std::string q = std::get<KeyboardResult>(kbResult.data).text;
+                               if (q.empty()) {
+                                 requestUpdate();
+                                 return;
+                               }
+                               startActivityForResult(
+                                   std::make_unique<BookSearchActivity>(renderer, mappedInput, epub, q),
+                                   progressChangeResultHandler);
+                             });
       break;
     }
     case EpubReaderMenuActivity::MenuAction::ZOOM_IMAGE: {
       if (!currentPageImagePxcPath.empty()) {
-        startActivityForResult(
-            std::make_unique<ImageZoomActivity>(renderer, mappedInput, currentPageImagePxcPath),
-            [this](const ActivityResult&) { requestUpdate(); });
+        startActivityForResult(std::make_unique<ImageZoomActivity>(renderer, mappedInput, currentPageImagePxcPath),
+                               [this](const ActivityResult&) { requestUpdate(); });
       }
       break;
     }
@@ -2755,8 +2752,15 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
           int fontId, marginLeft, marginTop, marginRight, direction;
           bool guideDots;
           uint8_t *lsb, *msb;
-        } hookContext{this,        fontId,      orientedMarginLeft, orientedMarginTop, orientedMarginRight,
-                      turnDirection < 0 ? -1 : 1, guideDots,          lsbPlaneBuf,       msbPlaneBuf};
+        } hookContext{this,
+                      fontId,
+                      orientedMarginLeft,
+                      orientedMarginTop,
+                      orientedMarginRight,
+                      turnDirection < 0 ? -1 : 1,
+                      guideDots,
+                      lsbPlaneBuf,
+                      msbPlaneBuf};
         // The driver copied the planes; the page, the planes and the prerender's
         // B/W buffer are free for the neighbouring page while the waveform runs.
         renderer.setRenderMode(GfxRenderer::BW);

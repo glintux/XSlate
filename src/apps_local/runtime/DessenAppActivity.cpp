@@ -139,8 +139,8 @@ int giveBytes(const void* src, const size_t len, uint8_t* dst, const uint32_t ca
 
 std::string sanitizeAgendaId(std::string id) {
   for (char& c : id) {
-    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
-                    c == '-' || c == '_';
+    const bool ok =
+        (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
     if (!ok) c = '_';
   }
   if (id.empty() || id[0] == '.') id.insert(0, "app");
@@ -169,13 +169,13 @@ class DessenAppActivity::HostServices final : public dessen::Services {
   explicit HostServices(DessenAppActivity& owner) : owner_(owner) {}
 
   uint32_t timeNow() override {
-    struct tm t {};
+    struct tm t{};
     if (halClock.localTime(t)) return static_cast<uint32_t>(std::mktime(&t));
     return static_cast<uint32_t>(std::time(nullptr));
   }
 
   int clock(uint8_t* out) override {
-    struct tm t {};
+    struct tm t{};
     if (!getLocalTm(t)) return DSN_ERR_UNAVAILABLE;
     const uint16_t year = static_cast<uint16_t>(t.tm_year + 1900);
     out[0] = static_cast<uint8_t>(year & 0xFFu);
@@ -431,8 +431,8 @@ class DessenAppActivity::HostServices final : public dessen::Services {
     return 0;
   }
 
-  int xsDrawText(fui::DrawTarget&, const uint8_t font, const int16_t x, const int16_t y, const int16_t h,
-                 const char* s, const uint8_t flags) override {
+  int xsDrawText(fui::DrawTarget&, const uint8_t font, const int16_t x, const int16_t y, const int16_t h, const char* s,
+                 const uint8_t flags) override {
     if (!s) return DSN_ERR_INVALID;
     const int fid = fontIdFromCode(font);
     const bool black = (flags & 1u) != 0;
@@ -473,13 +473,9 @@ class DessenAppActivity::HostServices final : public dessen::Services {
     return 0;
   }
 
-  void xsLog(const char* msg) override {
-    LOG_INF(kLogTag, "[%s] %s", owner_.manifest().id.c_str(), msg ? msg : "");
-  }
+  void xsLog(const char* msg) override { LOG_INF(kLogTag, "[%s] %s", owner_.manifest().id.c_str(), msg ? msg : ""); }
 
-  int xsHasPlugin(const char* pluginId) override {
-    return xapp::isPluginInstalled(pluginId ? pluginId : "") ? 1 : 0;
-  }
+  int xsHasPlugin(const char* pluginId) override { return xapp::isPluginInstalled(pluginId ? pluginId : "") ? 1 : 0; }
 
   int xsSetSleepAgenda(const char* text, const uint32_t len) override {
     if (!owner_.manifest().permStorage) return 0;
@@ -662,9 +658,7 @@ int DessenAppActivity::linkUpdate() {
   }
 }
 
-int DessenAppActivity::linkIsFirst() const {
-  return (linkActive_ && linkSession_ && linkSession_->isHost()) ? 1 : 0;
-}
+int DessenAppActivity::linkIsFirst() const { return (linkActive_ && linkSession_ && linkSession_->isHost()) ? 1 : 0; }
 
 int DessenAppActivity::linkPeerName(char* out, const uint32_t cap) const {
   if (!out || cap == 0) return 0;
@@ -764,7 +758,8 @@ bool DessenAppActivity::loadAndInitDessen() {
   guestMemCap_ = allocAlignedGuestMemSize(fileSize, manifest_.memoryKb);
 #if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
   guestMem_ = static_cast<uint8_t*>(heap_caps_aligned_alloc(4, guestMemCap_, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  if (!guestMem_) guestMem_ = static_cast<uint8_t*>(heap_caps_malloc(guestMemCap_, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!guestMem_)
+    guestMem_ = static_cast<uint8_t*>(heap_caps_malloc(guestMemCap_, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (!guestMem_) guestMem_ = static_cast<uint8_t*>(std::malloc(guestMemCap_));
 #else
   guestMem_ = static_cast<uint8_t*>(std::malloc(guestMemCap_));
@@ -1104,8 +1099,10 @@ void DessenAppActivity::renderErrorScreen() {
         probe.push_back(text[pos + len]);
         if (text[pos + len] == ' ') lastSpace = len;
         if (renderer.getTextWidth(fontId, probe.c_str()) > w) {
-          if (lastSpace != std::string::npos && lastSpace > 0) len = lastSpace;
-          else if (len == 0) len = 1;
+          if (lastSpace != std::string::npos && lastSpace > 0)
+            len = lastSpace;
+          else if (len == 0)
+            len = 1;
           break;
         }
         ++len;
@@ -1138,7 +1135,9 @@ void DessenAppActivity::render(RenderLock&&) {
   const uint8_t mode = pendingRefreshMode_;
   pendingRefreshMode_ = DSN_REFRESH_DEFAULT;
   HalDisplay::RefreshMode rm = HalDisplay::FAST_REFRESH;
-  if (mode == DSN_REFRESH_HALF) rm = HalDisplay::HALF_REFRESH;
-  else if (mode == DSN_REFRESH_FULL) rm = HalDisplay::FULL_REFRESH;
+  if (mode == DSN_REFRESH_HALF)
+    rm = HalDisplay::HALF_REFRESH;
+  else if (mode == DSN_REFRESH_FULL)
+    rm = HalDisplay::FULL_REFRESH;
   renderer.displayBuffer(rm);
 }

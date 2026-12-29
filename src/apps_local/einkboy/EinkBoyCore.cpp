@@ -660,7 +660,8 @@ bool validateSaveState(const uint8_t* blob, const size_t blobSize, const uint32_
   if (!deserializeSaveStateHeader(blob, blobSize, headerOut)) return false;
   const uint32_t expectedRtcBytes = expectedHasRtc ? static_cast<uint32_t>(kSaveStateRtcBytes) : 0U;
   if (headerOut.version != kSaveStateVersion || headerOut.coreKind != expectedCoreKind ||
-      headerOut.romFingerprint != expectedRomFingerprint || headerOut.romSize != static_cast<uint32_t>(expectedRomSize) ||
+      headerOut.romFingerprint != expectedRomFingerprint ||
+      headerOut.romSize != static_cast<uint32_t>(expectedRomSize) ||
       headerOut.coreStateBytes != static_cast<uint32_t>(expectedCoreBytes) ||
       headerOut.cartRamBytes != static_cast<uint32_t>(expectedCartRamBytes) ||
       headerOut.rtcStateBytes != expectedRtcBytes) {

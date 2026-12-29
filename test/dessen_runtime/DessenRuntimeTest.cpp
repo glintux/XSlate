@@ -1,7 +1,6 @@
-#include <gtest/gtest.h>
-
 #include <freeink/DessenFreeInk.h>
 #include <freeink/DessenServices.h>
+#include <gtest/gtest.h>
 #include <sdk/dessen_abi.h>
 
 #include <algorithm>
@@ -202,7 +201,8 @@ std::vector<uint8_t> readFixture() {
 
 TEST(XAppManifestTest, ParseWasmAndDessenDefaultsAndExtensions) {
   xapp::Manifest m;
-  const char* wasmJson = R"({"id":"go","name":"Go","category":"game","memory_kb":512,"permissions":["storage","nearby"]})";
+  const char* wasmJson =
+      R"({"id":"go","name":"Go","category":"game","memory_kb":512,"permissions":["storage","nearby"]})";
   ASSERT_TRUE(xapp::parseManifestJson(wasmJson, std::strlen(wasmJson), m));
   EXPECT_EQ(m.runtime, xapp::Runtime::Wasm);
   EXPECT_FALSE(m.isDessen());

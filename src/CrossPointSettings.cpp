@@ -413,9 +413,9 @@ ReaderRenderSpec CrossPointSettings::readerRenderSpec(const uint16_t viewportWid
     spec.wordSpacingPercent = wordSpacing;
     if (forceParagraphIndent) {
       spec.extraParagraphSpacing = false;
-      spec.paragraphIndentSpaces =
-          (paragraphIndentSpaces == PARAGRAPH_INDENT_BOOK_STYLE || paragraphIndentSpaces < 2) ? 2
-                                                                                              : paragraphIndentSpaces;
+      spec.paragraphIndentSpaces = (paragraphIndentSpaces == PARAGRAPH_INDENT_BOOK_STYLE || paragraphIndentSpaces < 2)
+                                       ? 2
+                                       : paragraphIndentSpaces;
     } else {
       spec.extraParagraphSpacing = extraParagraphSpacing != 0;
       spec.paragraphIndentSpaces = paragraphIndentSpaces;
