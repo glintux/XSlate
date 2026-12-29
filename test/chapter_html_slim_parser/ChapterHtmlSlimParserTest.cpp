@@ -2576,22 +2576,54 @@ TEST(ParagraphIndentation, ReducesOnlyFirstLineAvailableWidth) {
 TEST(ParagraphIndentation, PreviewKeyTracksOffAndWidths) {
   textsettings::PreviewKey off;
   EXPECT_EQ(off.paragraphIndentSpaces, 2);
-  off.paragraphIndentSpaces = 0;
+  off.paragraphIndentSpaces = PARAGRAPH_INDENT_BOOK_STYLE;
   auto on = off;
+  on.paragraphIndentSpaces = 0;
+  EXPECT_NE(off, on);
   on.paragraphIndentSpaces = 5;
   EXPECT_NE(off, on);
   on.paragraphIndentSpaces = 2;
   EXPECT_NE(off, on);
 }
 
-TEST(ParagraphIndentation, MigratesLegacySettingsAndClampsWidths) {
+TEST(ParagraphIndentation, MigratesLegacySettingsAndMapsMenuOrder) {
   EXPECT_EQ(migrateParagraphIndentSpaces(false, 0, true), 0);
   EXPECT_EQ(migrateParagraphIndentSpaces(false, 0, false), 2);
   EXPECT_EQ(migrateParagraphIndentSpaces(true, 0, false), 0);
   EXPECT_EQ(migrateParagraphIndentSpaces(true, 2, true), 2);
   EXPECT_EQ(migrateParagraphIndentSpaces(true, 5, false), 5);
+  EXPECT_EQ(migrateParagraphIndentSpaces(true, PARAGRAPH_INDENT_BOOK_STYLE, false), PARAGRAPH_INDENT_BOOK_STYLE);
   EXPECT_EQ(migrateParagraphIndentSpaces(true, -1, false), 0);
   EXPECT_EQ(migrateParagraphIndentSpaces(true, 300, false), 5);
+
+  EXPECT_EQ(paragraphIndentToMenuIndex(PARAGRAPH_INDENT_BOOK_STYLE), 0);
+  EXPECT_EQ(paragraphIndentFromMenuIndex(0), PARAGRAPH_INDENT_BOOK_STYLE);
+  for (uint8_t spaces = 0; spaces <= 5; ++spaces) {
+    EXPECT_EQ(paragraphIndentToMenuIndex(spaces), spaces + 1);
+    EXPECT_EQ(paragraphIndentFromMenuIndex(spaces + 1), spaces);
+  }
+}
+
+TEST(ParagraphIndentation, AppliesBookStyleIndentAndPreservesHangingIndent) {
+  GfxRenderer renderer;
+  for (int cssIndent : {-6, 0, 18}) {
+    BlockStyle style;
+    style.alignment = CssTextAlign::Left;
+    style.textIndentDefined = true;
+    style.textIndent = cssIndent;
+    ParsedText text(false, false, style, PARAGRAPH_INDENT_BOOK_STYLE);
+    text.addWord("Hello", EpdFontFamily::REGULAR);
+    text.layoutAndExtractLines(
+        renderer, 0, 200, [&](std::unique_ptr<TextBlock> line, auto) { EXPECT_EQ(line->wordXpos(0), cssIndent); });
+  }
+  BlockStyle undefStyle;
+  undefStyle.alignment = CssTextAlign::Left;
+  undefStyle.textIndentDefined = false;
+  undefStyle.textIndent = 18;
+  ParsedText undefText(false, false, undefStyle, PARAGRAPH_INDENT_BOOK_STYLE);
+  undefText.addWord("Hello", EpdFontFamily::REGULAR);
+  undefText.layoutAndExtractLines(
+      renderer, 0, 200, [&](std::unique_ptr<TextBlock> line, auto) { EXPECT_EQ(line->wordXpos(0), 0); });
 }
 
 TEST(TextSpacingLayout, TrackingSeparatesCjkTokensAndScalesWordSpaces) {

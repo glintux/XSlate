@@ -100,6 +100,7 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   // option lists depend on the SD font registry), so the generic loop skips them.
   doc["fontFamily"] = STORED_NOTOSANS;
   doc["fontSize"] = fontPointSize;
+  doc["paragraphIndentSpaces"] = paragraphIndentSpaces;
   // SD card font family name — not in SettingsList, save manually
   if (sdFontFamilyName[0] != '\0') {
     doc["sdFontFamilyName"] = sdFontFamilyName;
@@ -216,7 +217,9 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   const bool hasSavedWidth = indentSpaces.is<int>();
   const int savedWidth = hasSavedWidth ? indentSpaces.as<int>() : 0;
   paragraphIndentSpaces = migrateParagraphIndentSpaces(hasSavedWidth, savedWidth, extraParagraphSpacing != 0);
-  if (!hasSavedWidth || savedWidth < 0 || savedWidth > 5) needsResave = true;
+  if (!hasSavedWidth || (savedWidth != PARAGRAPH_INDENT_BOOK_STYLE && (savedWidth < 0 || savedWidth > 5))) {
+    needsResave = true;
+  }
 
   // Older files stored one combined touch mode under "touchReaderControls":
   // 0=off, 1=tap, 2=swipe, 3=inverted tap. Split it into the master toggle
@@ -389,8 +392,9 @@ ReaderRenderSpec CrossPointSettings::readerRenderSpec(const uint16_t viewportWid
     spec.wordSpacingPercent = wordSpacing;
     const bool forceIndent = bookSettings->effectiveForceParagraphIndent();
     if (forceIndent) {
+      const uint8_t baseIndent = bookSettings->effectiveParagraphIndentSpaces();
       spec.extraParagraphSpacing = false;
-      spec.paragraphIndentSpaces = std::max(bookSettings->effectiveParagraphIndentSpaces(), static_cast<uint8_t>(2));
+      spec.paragraphIndentSpaces = (baseIndent == PARAGRAPH_INDENT_BOOK_STYLE || baseIndent < 2) ? 2 : baseIndent;
     } else {
       spec.extraParagraphSpacing = extraParagraphSpacing != 0;
       spec.paragraphIndentSpaces = bookSettings->effectiveParagraphIndentSpaces();
@@ -409,7 +413,9 @@ ReaderRenderSpec CrossPointSettings::readerRenderSpec(const uint16_t viewportWid
     spec.wordSpacingPercent = wordSpacing;
     if (forceParagraphIndent) {
       spec.extraParagraphSpacing = false;
-      spec.paragraphIndentSpaces = std::max(paragraphIndentSpaces, static_cast<uint8_t>(2));
+      spec.paragraphIndentSpaces =
+          (paragraphIndentSpaces == PARAGRAPH_INDENT_BOOK_STYLE || paragraphIndentSpaces < 2) ? 2
+                                                                                              : paragraphIndentSpaces;
     } else {
       spec.extraParagraphSpacing = extraParagraphSpacing != 0;
       spec.paragraphIndentSpaces = paragraphIndentSpaces;

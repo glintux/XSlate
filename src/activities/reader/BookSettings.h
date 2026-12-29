@@ -6,6 +6,7 @@
 class BookSettings {
  public:
   static constexpr uint8_t USE_GLOBAL = 0xFF;
+  static constexpr uint8_t INDENT_BOOK_STYLE = 0xFE;
 
   bool enabled = false;
 
@@ -25,6 +26,8 @@ class BookSettings {
   static BookSettings load(const std::string& cachePath);
   bool save(const std::string& cachePath) const;
   static bool remove(const std::string& cachePath);
+
+  void setParagraphIndentSpaces(uint8_t spaces);
 
   // Effective resolution against global settings
   uint8_t effectiveFontPointSize() const;

@@ -1,5 +1,7 @@
 #include "BookSettings.h"
 
+#include <Epub/ReaderRenderSpec.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -277,14 +279,21 @@ uint8_t BookSettings::effectiveParagraphAlignment() const {
 #endif
 }
 
+void BookSettings::setParagraphIndentSpaces(const uint8_t spaces) {
+  paragraphIndentSpaces = (spaces == PARAGRAPH_INDENT_BOOK_STYLE) ? INDENT_BOOK_STYLE : spaces;
+}
+
 uint8_t BookSettings::effectiveParagraphIndentSpaces() const {
 #if defined(ARDUINO_ARCH_ESP32) || defined(PLATFORMIO)
   if (enabled && paragraphIndentSpaces != USE_GLOBAL) {
-    return paragraphIndentSpaces;
+    return paragraphIndentSpaces == INDENT_BOOK_STYLE ? PARAGRAPH_INDENT_BOOK_STYLE : paragraphIndentSpaces;
   }
   return SETTINGS.paragraphIndentSpaces;
 #else
-  return (enabled && paragraphIndentSpaces != USE_GLOBAL) ? paragraphIndentSpaces : 2;
+  if (enabled && paragraphIndentSpaces != USE_GLOBAL) {
+    return paragraphIndentSpaces == INDENT_BOOK_STYLE ? PARAGRAPH_INDENT_BOOK_STYLE : paragraphIndentSpaces;
+  }
+  return 2;
 #endif
 }
 

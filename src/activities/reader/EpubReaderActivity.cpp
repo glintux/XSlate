@@ -1465,7 +1465,7 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
                                  bookSettings.lineSpacing = SETTINGS.lineSpacing;
                                  bookSettings.screenMargin = SETTINGS.screenMargin;
                                  bookSettings.paragraphAlignment = SETTINGS.paragraphAlignment;
-                                 bookSettings.paragraphIndentSpaces = SETTINGS.paragraphIndentSpaces;
+                                 bookSettings.setParagraphIndentSpaces(SETTINGS.paragraphIndentSpaces);
                                  bookSettings.hyphenationEnabled = SETTINGS.hyphenationEnabled;
                                  bookSettings.focusReadingEnabled = SETTINGS.focusReadingEnabled;
                                  if (epub) bookSettings.save(epub->getCachePath());
@@ -1503,7 +1503,7 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
         bookSettings.lineSpacing = SETTINGS.lineSpacing;
         bookSettings.screenMargin = SETTINGS.screenMargin;
         bookSettings.paragraphAlignment = SETTINGS.paragraphAlignment;
-        bookSettings.paragraphIndentSpaces = SETTINGS.paragraphIndentSpaces;
+        bookSettings.setParagraphIndentSpaces(SETTINGS.paragraphIndentSpaces);
         bookSettings.forceParagraphIndent = SETTINGS.forceParagraphIndent;
         bookSettings.guideDots = SETTINGS.guideDotsEnabled;
         bookSettings.hyphenationEnabled = SETTINGS.hyphenationEnabled;
