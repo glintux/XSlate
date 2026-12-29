@@ -2854,6 +2854,15 @@ void GfxRenderer::displayGrayBuffer() const {
   paintclock::notePainted();
 }
 
+void GfxRenderer::displayGrayBuffer(void (*idleWork)(void* ctx), void* ctx) const {
+  {
+    PanelSpan span;
+    display.displayGrayBuffer(fadingFix, idleWork, ctx);
+  }
+  absoluteGrayPlanes = false;
+  paintclock::notePainted();
+}
+
 void GfxRenderer::setRenderMode(RenderMode mode) {
   if (mode == BW && absoluteGrayPlanes) {
     display.cleanupGrayscaleBuffers(nullptr);  // cancel an unfinished absolute pass
