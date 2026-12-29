@@ -367,6 +367,375 @@ void testEmulatorSmoke() {
   }
 }
 
+std::vector<uint8_t> makeCartRom(const char* title, const bool cgb, const uint8_t cartType, const uint8_t ramCode,
+                                 const std::vector<uint8_t>& program) {
+  std::vector<uint8_t> rom = makeTestRom(title, cgb);
+  rom[0x147] = cartType;
+  rom[0x149] = ramCode;
+  if (!program.empty() && 0x200 + program.size() <= rom.size()) {
+    rom[0x100] = 0xC3;  // JP 0x0200 (keep cartridge header at 0x104..0x14F intact)
+    rom[0x101] = 0x00;
+    rom[0x102] = 0x02;
+    std::memcpy(&rom[0x200], program.data(), program.size());
+  }
+  uint8_t headerSum = 0;
+  for (size_t addr = 0x134; addr <= 0x14C; ++addr) {
+    headerSum = static_cast<uint8_t>(headerSum - rom[addr] - 1);
+  }
+  rom[0x14D] = headerSum;
+  return rom;
+}
+
+void testMbc3RtcAndBounds() {
+  using namespace einkboy;
+
+  CHECK(isRtcCartType(0x0F));
+  CHECK(isRtcCartType(0x10));
+  CHECK(!isRtcCartType(0x13));
+  CHECK(!isRtcCartType(0x03));
+
+  // Normal rollover across sec/min/hour/day and sticky day-carry bit.
+  uint8_t r[5] = {59, 59, 23, 0xFF, 0x01};
+  advanceRtcRegisters(r, 1);
+  CHECK(r[0] == 0 && r[1] == 0 && r[2] == 0 && r[3] == 0 && r[4] == 0x80);
+  advanceRtcRegisters(r, 60);
+  CHECK(r[0] == 0 && r[1] == 1 && r[4] == 0x80);
+
+  // Halt bit freezes registers.
+  uint8_t halted[5] = {1, 2, 3, 4, 0x40};
+  advanceRtcRegisters(halted, 500);
+  CHECK(halted[0] == 1 && halted[1] == 2 && halted[2] == 3 && halted[3] == 4 && halted[4] == 0x40);
+
+  // Invalid sec=63 rolls to 0 without advancing minute.
+  uint8_t inv[5] = {63, 5, 0, 0, 0};
+  advanceRtcRegisters(inv, 1);
+  CHECK(inv[0] == 0 && inv[1] == 5);
+
+  // Wall-clock anchor, forward catch-up, backward re-anchor, halt-then-resume without jump.
+  RtcState st;
+  uint8_t live[5] = {0, 0, 0, 0, 0};
+  CHECK(!catchUpRtc(st, live, true, 5000));
+  CHECK(st.hasWallAnchor && st.lastWallEpoch == 5000);
+  CHECK(catchUpRtc(st, live, true, 5000 + 3725));
+  CHECK(live[0] == 5 && live[1] == 2 && live[2] == 1 && live[3] == 0);
+  CHECK(!catchUpRtc(st, live, true, 5000 + 3725 - 50));  // backward clock re-anchors
+  CHECK(catchUpRtc(st, live, true, 5000 + 3725 - 50 + 10));
+  CHECK(live[0] == 15 && live[1] == 2 && live[2] == 1);
+  live[4] = 0x40;
+  CHECK(!catchUpRtc(st, live, true, 99999));
+  live[4] = 0x00;
+  CHECK(!catchUpRtc(st, live, true, 99999));
+  CHECK(live[0] == 15 && live[1] == 2 && live[2] == 1);
+
+  // No-clock emulated-time accumulator (~59.7 fps).
+  RtcState emuSt;
+  uint8_t emuRegs[5] = {0, 0, 0, 0, 0};
+  for (int i = 0; i < 59; ++i) CHECK(!catchUpRtc(emuSt, emuRegs, false, 0, 16743));
+  CHECK(emuRegs[0] == 0);
+  CHECK(catchUpRtc(emuSt, emuRegs, false, 0, 16743));
+  CHECK(emuRegs[0] == 1);
+  bool ticked = false;
+  for (int i = 0; i < 60; ++i) ticked = catchUpRtc(emuSt, emuRegs, false, 0, 16743) || ticked;
+  CHECK(ticked && emuRegs[0] == 2);
+
+  // Footer encode/decode (48B and legacy 44B) + masking.
+  uint8_t realIn[5] = {0xFF, 0x7F, 0x3F, 0xAB, 0xFF};
+  uint8_t latchIn[5] = {10, 20, 12, 30, 0x81};
+  uint8_t footer[kRtcFooterBytes] = {};
+  encodeRtcFooter(realIn, latchIn, 1700000123LL, footer);
+  uint8_t realOut[5] = {}, latchOut[5] = {};
+  int64_t epochOut = 0;
+  CHECK(decodeRtcFooter(footer, kRtcFooterBytes, realOut, latchOut, epochOut));
+  CHECK(realOut[0] == 0x3F && realOut[1] == 0x3F && realOut[2] == 0x1F && realOut[3] == 0xAB && realOut[4] == 0xC1);
+  CHECK(latchOut[0] == 10 && latchOut[1] == 20 && latchOut[2] == 12 && latchOut[3] == 30 && latchOut[4] == 0x81);
+  CHECK(epochOut == 1700000123LL);
+  CHECK(decodeRtcFooter(footer, kRtcLegacyFooterBytes, realOut, latchOut, epochOut));
+  CHECK(epochOut == 1700000123LL);
+  CHECK(!decodeRtcFooter(footer, 47, realOut, latchOut, epochOut));
+
+  CHECK(isAcceptedSaveSize(32768, true, 32768));
+  CHECK(isAcceptedSaveSize(32768, true, 32768 + 44));
+  CHECK(isAcceptedSaveSize(32768, true, 32768 + 48));
+  CHECK(!isAcceptedSaveSize(32768, true, 32767));
+  CHECK(!isAcceptedSaveSize(32768, true, 32768 + 47));
+  CHECK(isAcceptedSaveSize(0, true, 48));
+  CHECK(isAcceptedSaveSize(0, true, 44));
+  CHECK(!isAcceptedSaveSize(0, true, 0));
+  CHECK(!isAcceptedSaveSize(0, false, 0));
+
+  // Live MBC3 program: enable RAM/RTC, write 0xFF to bank 0x08 (mask 0x3F), latch,
+  // read banks 0x08, 0x0D, 0x0E, 0x0F (OOB -> 0xFF), ignore OOB write, store results in SRAM[0..3].
+  const std::vector<uint8_t> prog = {
+      0xF3, 0x3E, 0x0A, 0xEA, 0x00, 0x00, 0x3E, 0x08, 0xEA, 0x00, 0x40, 0x3E, 0xFF, 0xEA, 0x00, 0xA0,
+      0x3E, 0x00, 0xEA, 0x00, 0x60, 0x3E, 0x01, 0xEA, 0x00, 0x60, 0xFA, 0x00, 0xA0, 0x47,
+      0x3E, 0x0D, 0xEA, 0x00, 0x40, 0x3E, 0x55, 0xEA, 0x00, 0xA0, 0xFA, 0x00, 0xA0, 0x4F,
+      0x3E, 0x0E, 0xEA, 0x00, 0x40, 0xFA, 0x00, 0xA0, 0x57,
+      0x3E, 0x0F, 0xEA, 0x00, 0x40, 0xFA, 0x00, 0xA0, 0x5F,
+      0x3E, 0x00, 0xEA, 0x00, 0x40,
+      0x78, 0xEA, 0x00, 0xA0, 0x79, 0xEA, 0x01, 0xA0, 0x7A, 0xEA, 0x02, 0xA0, 0x7B, 0xEA, 0x03, 0xA0,
+      0x18, 0xFE,
+  };
+
+  // Peanut-GB 0x10 MBC3 + RAM + RTC.
+  const std::vector<uint8_t> dmgRtcRom = makeCartRom("DMGRTC", false, 0x10, 0x03, prog);
+  PeanutBridge pb;
+  pb.rom = dmgRtcRom.data();
+  pb.romSize = dmgRtcRom.size();
+  pb.cartRam.resize(32768, 0xAA);
+  pb.fb.resize(kFrameBytes, 0);
+  gb_s gb = {};
+  CHECK(gb_init(&gb, pRomRead, pRamRead, pRamWrite, pError, &pb) == GB_INIT_NO_ERROR);
+  gb_init_lcd(&gb, pDrawLine);
+  for (int i = 0; i < 3; ++i) gb_run_frame(&gb);
+  CHECK(!pb.fatalCalled);
+  CHECK(pb.cartRam[0] == 0x3F && pb.cartRam[1] == 0xFF && pb.cartRam[2] == 0xFF && pb.cartRam[3] == 0xFF);
+  CHECK(gb.rtc_real.bytes[0] == 0x3F && gb.rtc_latched.bytes[0] == 0x3F);
+
+  // Peanut-GB 0x0F RAM-less MBC3: reading 0xA000 must return 0xFF safely with empty cartRam.
+  const std::vector<uint8_t> ramlessProg = {
+      0xF3, 0x3E, 0x0A, 0xEA, 0x00, 0x00, 0xFA, 0x00, 0xA0, 0xEA, 0x00, 0xC0, 0x18, 0xFE,
+  };
+  const std::vector<uint8_t> dmg0fRom = makeCartRom("DMG0F", false, 0x0F, 0x00, ramlessProg);
+  PeanutBridge pb0f;
+  pb0f.rom = dmg0fRom.data();
+  pb0f.romSize = dmg0fRom.size();
+  pb0f.fb.resize(kFrameBytes, 0);
+  gb_s gb0f = {};
+  CHECK(gb_init(&gb0f, pRomRead, pRamRead, pRamWrite, pError, &pb0f) == GB_INIT_NO_ERROR);
+  gb_init_lcd(&gb0f, pDrawLine);
+  for (int i = 0; i < 2; ++i) gb_run_frame(&gb0f);
+  CHECK(!pb0f.fatalCalled && gb0f.wram[0] == 0xFF);
+
+  // Walnut-CGB 0x10 MBC3 + RAM + RTC.
+  const std::vector<uint8_t> cgbRtcRom = makeCartRom("CGBRTC", true, 0x10, 0x03, prog);
+  WalnutBridge wb;
+  wb.fb.resize(kFrameBytes, 0);
+  int wInit = -99;
+  WalnutCgbContext* ctx = walnut_cgb_create(cgbRtcRom.data(), cgbRtcRom.size(), wDrawLine, wFatal, &wb, &wInit);
+  CHECK(ctx != nullptr && wInit == WALNUT_CGB_INIT_NO_ERROR);
+  if (ctx) {
+    for (int i = 0; i < 3; ++i) walnut_cgb_run_frame_ex(ctx, 1);
+    const uint8_t* ram = walnut_cgb_save_ram(ctx);
+    CHECK(ram != nullptr && ram[0] == 0x3F && ram[1] == 0xFF && ram[2] == 0xFF && ram[3] == 0xFF);
+    uint8_t wReal[5] = {}, wLatch[5] = {};
+    walnut_cgb_get_rtc(ctx, wReal, wLatch);
+    CHECK(wReal[0] == 0x3F && wLatch[0] == 0x3F);
+    const uint8_t setR[5] = {0xFF, 0x05, 0x06, 0x07, 0xFF};
+    walnut_cgb_set_rtc_raw(ctx, setR, nullptr);
+    walnut_cgb_clear_rtc_counter(ctx);
+    walnut_cgb_get_rtc(ctx, wReal, nullptr);
+    CHECK(wReal[0] == 0x3F && wReal[1] == 0x05 && wReal[2] == 0x06 && wReal[3] == 0x07 && wReal[4] == 0xC1);
+    walnut_cgb_destroy(ctx);
+  }
+
+  // Walnut-CGB 0x0F RAM-less MBC3.
+  const std::vector<uint8_t> cgb0fRom = makeCartRom("CGB0F", true, 0x0F, 0x00, ramlessProg);
+  WalnutBridge wb0f;
+  wb0f.fb.resize(kFrameBytes, 0);
+  int w0fInit = -99;
+  WalnutCgbContext* ctx0f = walnut_cgb_create(cgb0fRom.data(), cgb0fRom.size(), wDrawLine, wFatal, &wb0f, &w0fInit);
+  CHECK(ctx0f != nullptr && w0fInit == WALNUT_CGB_INIT_NO_ERROR);
+  if (ctx0f) {
+    CHECK(walnut_cgb_save_size(ctx0f) == 0);
+    for (int i = 0; i < 2; ++i) walnut_cgb_run_frame_ex(ctx0f, 1);
+    CHECK(walnut_cgb_has_fatal_error(ctx0f) == 0);
+    walnut_cgb_destroy(ctx0f);
+  }
+}
+
+void testDmgFrameSkip() {
+  const std::vector<uint8_t> dmgRom = makeTestRom("SKIPTEST", false);
+  PeanutBridge pb;
+  pb.rom = dmgRom.data();
+  pb.romSize = dmgRom.size();
+  pb.cartRam.resize(8192, 0);
+  pb.fb.resize(einkboy::kFrameBytes, 0);
+  gb_s gb = {};
+  CHECK(gb_init(&gb, pRomRead, pRamRead, pRamWrite, pError, &pb) == GB_INIT_NO_ERROR);
+  gb_init_lcd(&gb, pDrawLine);
+  gb_run_frame(&gb);
+  pb.linesDrawn = 0;
+  gb.direct.frame_skip = 1;
+  gb.display.frame_skip_count = 0;
+  gb_run_frame(&gb);
+  CHECK(pb.linesDrawn == 0);
+  pb.linesDrawn = 0;
+  gb.direct.frame_skip = 1;
+  gb.display.frame_skip_count = 1;
+  gb_run_frame(&gb);
+  CHECK(pb.linesDrawn == einkboy::kScreenHeight);
+}
+
+void testSaveStateSlots() {
+  using namespace einkboy;
+
+  const uint8_t vec[] = "123456789";
+  CHECK(crc32(vec, 9) == 0xCBF43926U);
+
+  const std::vector<uint8_t> romA = makeTestRom("SLOTA", false);
+  std::vector<uint8_t> romB = makeTestRom("SLOTB", false);
+  CHECK(computeRomFingerprint(romA.data(), romA.size()) != computeRomFingerprint(romB.data(), romB.size()));
+
+  char sp[128] = {}, tp[128] = {};
+  CHECK(buildSlotPaths("/roms/zelda.gb", 1, sp, sizeof(sp), tp, sizeof(tp)));
+  CHECK(std::strcmp(sp, "/roms/zelda.st1") == 0 && std::strcmp(tp, "/roms/zelda.st1.tmp") == 0);
+  CHECK(buildSlotPaths("/roms/zelda.gb", 3, sp, sizeof(sp), tp, sizeof(tp)));
+  CHECK(std::strcmp(sp, "/roms/zelda.st3") == 0);
+  CHECK(!buildSlotPaths("/roms/zelda.gb", 0, sp, sizeof(sp), tp, sizeof(tp)));
+  CHECK(!buildSlotPaths("/roms/zelda.gb", 4, sp, sizeof(sp), tp, sizeof(tp)));
+
+  RtcState rtcIn;
+  rtcIn.lastWallEpoch = 1767225600LL;
+  rtcIn.subsecUs = 123456U;
+  rtcIn.hasWallAnchor = true;
+  uint8_t rtcBuf[kSaveStateRtcBytes] = {};
+  encodeSaveStateRtc(rtcIn, rtcBuf);
+  RtcState rtcOut;
+  decodeSaveStateRtc(rtcBuf, rtcOut);
+  CHECK(rtcOut.lastWallEpoch == rtcIn.lastWallEpoch && rtcOut.subsecUs == rtcIn.subsecUs && rtcOut.hasWallAnchor);
+
+  SaveStateHeader h;
+  h.coreKind = 1;
+  h.romFingerprint = computeRomFingerprint(romA.data(), romA.size());
+  h.romSize = static_cast<uint32_t>(romA.size());
+  h.coreStateBytes = 16;
+  h.cartRamBytes = 8;
+  h.rtcStateBytes = kSaveStateRtcBytes;
+  std::vector<uint8_t> blob(kSaveStateHeaderBytes + 16 + 8 + kSaveStateRtcBytes, 0x3C);
+  h.payloadCrc32 = crc32(blob.data() + kSaveStateHeaderBytes, 16 + 8 + kSaveStateRtcBytes);
+  CHECK(serializeSaveStateHeader(h, blob.data(), blob.size()) == kSaveStateHeaderBytes);
+  SaveStateHeader decoded;
+  CHECK(validateSaveState(blob.data(), blob.size(), 1, h.romFingerprint, romA.size(), 16, 8, true, decoded));
+  CHECK(!validateSaveState(blob.data(), blob.size() - 1, 1, h.romFingerprint, romA.size(), 16, 8, true, decoded));
+  CHECK(!validateSaveState(blob.data(), blob.size(), 2, h.romFingerprint, romA.size(), 16, 8, true, decoded));
+  CHECK(!validateSaveState(blob.data(), blob.size(), 1, h.romFingerprint ^ 1U, romA.size(), 16, 8, true, decoded));
+  CHECK(!validateSaveState(blob.data(), blob.size(), 1, h.romFingerprint, romA.size(), 16, 8, false, decoded));
+  blob[kSaveStateHeaderBytes] ^= 0xFFU;
+  CHECK(!validateSaveState(blob.data(), blob.size(), 1, h.romFingerprint, romA.size(), 16, 8, true, decoded));
+  blob[0] = 'X';
+  CHECK(!deserializeSaveStateHeader(blob.data(), blob.size(), decoded));
+
+  // Live Peanut-GB save/mutate/restore round-trip.
+  PeanutBridge pb;
+  pb.rom = romA.data();
+  pb.romSize = romA.size();
+  pb.cartRam.resize(8192, 0);
+  pb.fb.resize(kFrameBytes, 0);
+  gb_s gb = {};
+  CHECK(gb_init(&gb, pRomRead, pRamRead, pRamWrite, pError, &pb) == GB_INIT_NO_ERROR);
+  gb_init_lcd(&gb, pDrawLine);
+  gb_run_frame(&gb);
+  gb.wram[0] = 0x42;
+  pb.cartRam[0] = 0x99;
+  std::vector<uint8_t> dmgSnap(sizeof(gb_s));
+  std::memcpy(dmgSnap.data(), &gb, sizeof(gb_s));
+  gb.wram[0] = 0x00;
+  pb.cartRam[0] = 0x00;
+  auto* savedRom = gb.gb_rom_read;
+  auto* savedPriv = gb.direct.priv;
+  auto* savedLcd = gb.display.lcd_draw_line;
+  std::memcpy(&gb, dmgSnap.data(), sizeof(gb_s));
+  gb.gb_rom_read = savedRom;
+  gb.direct.priv = savedPriv;
+  gb.display.lcd_draw_line = savedLcd;
+  CHECK(gb.wram[0] == 0x42);
+  pb.linesDrawn = 0;
+  gb_run_frame(&gb);
+  CHECK(!pb.fatalCalled && pb.linesDrawn == kScreenHeight);
+
+  // Live Walnut-CGB save/mutate/restore round-trip.
+  const std::vector<uint8_t> cgbRom = makeTestRom("CGBSNAP", true);
+  WalnutBridge wb;
+  wb.fb.resize(kFrameBytes, 0);
+  int wInit = -99;
+  WalnutCgbContext* ctx = walnut_cgb_create(cgbRom.data(), cgbRom.size(), wDrawLine, wFatal, &wb, &wInit);
+  CHECK(ctx != nullptr && wInit == WALNUT_CGB_INIT_NO_ERROR);
+  if (ctx) {
+    walnut_cgb_run_frame_ex(ctx, 1);
+    const size_t sz = walnut_cgb_state_size(ctx);
+    CHECK(sz > 0);
+    std::vector<uint8_t> snap(sz);
+    CHECK(walnut_cgb_save_state(ctx, snap.data(), snap.size()) == 1);
+    CHECK(walnut_cgb_load_state(ctx, snap.data(), sz - 1) == 0);
+    CHECK(walnut_cgb_load_state(ctx, snap.data(), snap.size()) == 1);
+    wb.linesDrawn = 0;
+    walnut_cgb_run_frame_ex(ctx, 1);
+    CHECK(!wb.fatalCalled && wb.linesDrawn == kScreenHeight);
+    walnut_cgb_destroy(ctx);
+  }
+}
+
+void testSceneCleanAndVideoOverrides() {
+  using namespace einkboy;
+
+  // Settings::autoClean == 2 (SCENE) round-trip and invalid clamp.
+  Settings s;
+  s.autoClean = 2;
+  uint8_t buf[kSettingsBinarySize] = {};
+  CHECK(serializeSettings(s, buf, sizeof(buf)) == kSettingsBinarySize);
+  Settings dec;
+  CHECK(deserializeSettings(buf, sizeof(buf), dec) && dec.autoClean == 2);
+  buf[13] = 3;
+  CHECK(deserializeSettings(buf, sizeof(buf), dec) && dec.autoClean == 0);
+
+  // Scene-change detection on DMG and CGB.
+  std::vector<uint8_t> a(100, 0), b(100, 0);
+  CHECK(!detectSceneChange(a.data(), b.data(), a.size(), false));
+  std::fill_n(b.begin(), 10, 3);
+  CHECK(!detectSceneChange(a.data(), b.data(), a.size(), false));
+  std::fill_n(b.begin(), 50, 3);
+  CHECK(detectSceneChange(a.data(), b.data(), a.size(), false));
+
+  std::fill(a.begin(), a.end(), 100);
+  std::fill(b.begin(), b.end(), 147);  // diff 47 < 48
+  CHECK(!detectSceneChange(a.data(), b.data(), a.size(), true));
+  std::fill(b.begin(), b.end(), 100);
+  std::fill_n(b.begin(), 40, 200);
+  CHECK(!detectSceneChange(a.data(), b.data(), a.size(), true));
+  std::fill_n(b.begin(), 50, 200);
+  CHECK(detectSceneChange(a.data(), b.data(), a.size(), true));
+
+  // Per-game video overrides path, diff, serialize/parse, apply, and empty diff.
+  char vp[128] = {}, vtmp[128] = {};
+  CHECK(buildVideoOverridePath("/roms/tetris.gb", vp, sizeof(vp), vtmp, sizeof(vtmp)));
+  CHECK(std::strcmp(vp, "/roms/tetris.gb.video") == 0);
+  CHECK(std::strcmp(vtmp, "/roms/tetris.gb.video.tmp") == 0);
+
+  Settings global;
+  global.refresh = 0;
+  global.ditherMode = 0;
+  global.scaleMode = 0;
+  global.autoClean = 0;
+  global.spiClock = 0;
+  Settings eff = global;
+  eff.refresh = 3;
+  eff.autoClean = 2;
+  eff.layout = 1;  // non-video field ignored by diff
+  const GameVideoOverrides diff = diffVideoOverrides(global, eff);
+  CHECK(!diff.isEmpty() && diff.refresh == 3 && diff.autoClean == 2 && diff.ditherMode == -1);
+
+  char txt[128] = {};
+  const size_t n = serializeVideoOverrides(diff, txt, sizeof(txt));
+  CHECK(n > 0);
+  GameVideoOverrides parsed;
+  CHECK(parseVideoOverrides(std::string_view(txt, n), parsed));
+  CHECK(parsed.refresh == 3 && parsed.autoClean == 2 && parsed.ditherMode == -1 && parsed.scaleMode == -1 &&
+        parsed.spiClock == -1);
+
+  // Unknown keys / comments / out-of-range ignored.
+  GameVideoOverrides noisy;
+  CHECK(parseVideoOverrides("# comment\nbadkey=1\ndither=9\nscale=1\n", noisy));
+  CHECK(noisy.ditherMode == -1 && noisy.scaleMode == 1);
+
+  Settings otherGlobal;
+  otherGlobal.ditherMode = 2;
+  const Settings merged = applyVideoOverrides(otherGlobal, parsed);
+  CHECK(merged.refresh == 3 && merged.autoClean == 2 && merged.ditherMode == 2);
+
+  const GameVideoOverrides empty = diffVideoOverrides(global, global);
+  CHECK(empty.isEmpty() && serializeVideoOverrides(empty, txt, sizeof(txt)) == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -374,6 +743,10 @@ int main() {
   testSettingsAndButtons();
   testLayoutAndDither();
   testEmulatorSmoke();
+  testMbc3RtcAndBounds();
+  testDmgFrameSkip();
+  testSaveStateSlots();
+  testSceneCleanAndVideoOverrides();
   std::printf("%d checks, %d failed\n", gChecks, gFailed);
   return gFailed == 0 ? 0 : 1;
 }
