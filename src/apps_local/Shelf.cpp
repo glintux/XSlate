@@ -26,6 +26,7 @@
 #include "pomodoro/PomodoroActivity.h"
 #include "readingstats/ReadingStatsActivity.h"
 #include "runtime/AppStoreActivity.h"
+#include "runtime/DessenAppActivity.h"
 #include "runtime/WasmAppActivity.h"
 #include "runtime/XAppManifest.h"
 #include "sign/SignActivity.h"
@@ -415,7 +416,9 @@ bool openItem(const int folder, const int item, GfxRenderer& renderer, MappedInp
   } else {
     const int sdIdx = item - kFolders[folder].count;
     if (sdIdx >= 0 && static_cast<size_t>(sdIdx) < sdEntries[folder].size()) {
-      activity = WasmAppActivity::create(renderer, mappedInput, sdEntries[folder][sdIdx].manifest);
+      const auto& manifest = sdEntries[folder][sdIdx].manifest;
+      activity = manifest.isDessen() ? DessenAppActivity::create(renderer, mappedInput, manifest)
+                                     : WasmAppActivity::create(renderer, mappedInput, manifest);
     }
   }
 

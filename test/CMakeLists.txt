@@ -138,3 +138,4 @@ add_test(NAME i18n_build_conditions COMMAND ${Python3_EXECUTABLE} -m unittest di
 add_test(NAME cover_cache_writer COMMAND ${CMAKE_COMMAND} -E env "CXX=${CMAKE_CXX_COMPILER}"
   ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cover_cache_writer/run.py)
 add_subdirectory(book_search)
+add_subdirectory(dessen_runtime)

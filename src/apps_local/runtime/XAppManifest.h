@@ -14,6 +14,7 @@ constexpr char kPluginsDir[] = "/.crosspoint/plugins";
 constexpr char kAppDataRootDir[] = "/.crosspoint/app-data";
 
 enum class Category : uint8_t { Game = 0, App = 1, Plugin = 2 };
+enum class Runtime : uint8_t { Wasm = 0, Dessen = 1 };
 
 struct RecommendedPlugin {
   std::string id;
@@ -25,6 +26,7 @@ struct Manifest {
   std::string name;
   std::string version;
   Category category = Category::Game;
+  Runtime runtime = Runtime::Wasm;
   std::string subcategory;
   std::string author;
   std::string description;
@@ -42,6 +44,8 @@ struct Manifest {
   std::string dirPath;
   std::string wasmPath;
   std::string iconPath;
+
+  bool isDessen() const { return runtime == Runtime::Dessen; }
 };
 
 // Parse manifest JSON text (does not require SD access; host-testable).

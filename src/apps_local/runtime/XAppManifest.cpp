@@ -145,11 +145,21 @@ bool parseManifestJson(const char* json, const size_t len, Manifest& out) {
     }
   }
 
-  const char* entry = doc["entry"] | (m.category == Category::Plugin ? "plugin.js" : "app.wasm");
+  const char* runtimeStr = doc["runtime"] | "";
+  const bool explicitDessen = (std::strcmp(runtimeStr, "dessen") == 0);
+  const char* defaultEntry = m.category == Category::Plugin ? "plugin.js" : (explicitDessen ? "app.dvm" : "app.wasm");
+  const char* entry = doc["entry"] | defaultEntry;
   const char* icon = doc["icon"] | "icon32.bin";
   if (!isSafeFileName(entry) || !isSafeFileName(icon)) return false;
   m.entry = entry;
   m.icon = icon;
+  if (m.category != Category::Plugin &&
+      (explicitDessen || endsWithIgnoreCase(m.entry, ".dvm") || endsWithIgnoreCase(m.entry, ".ds") ||
+       endsWithIgnoreCase(m.entry, ".bin"))) {
+    m.runtime = Runtime::Dessen;
+  } else {
+    m.runtime = Runtime::Wasm;
+  }
 
   if (doc["recommended_plugins"].is<JsonArrayConst>()) {
     for (const JsonVariantConst v : doc["recommended_plugins"].as<JsonArrayConst>()) {
@@ -189,6 +199,19 @@ bool loadManifest(const std::string& dirPath, Manifest& out) {
   out.dirPath = dirPath;
   out.wasmPath = dirPath + "/" + out.entry;
   out.iconPath = dirPath + "/" + out.icon;
+  if (!Storage.exists(out.wasmPath.c_str()) && out.category != Category::Plugin && out.entry == "app.wasm") {
+    static constexpr const char* kDessenFallbacks[] = {"app.dvm", "app.bin"};
+    for (const char* candidate : kDessenFallbacks) {
+      const std::string probe = dirPath + "/" + candidate;
+      if (Storage.exists(probe.c_str())) {
+        out.entry = candidate;
+        out.wasmPath = probe;
+        out.runtime = Runtime::Dessen;
+        return true;
+      }
+    }
+    return false;
+  }
   return Storage.exists(out.wasmPath.c_str());
 }
 
