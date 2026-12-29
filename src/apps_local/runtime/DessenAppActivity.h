@@ -89,7 +89,7 @@ class DessenAppActivity final : public Activity {
     bool sideways = false;
     bool held = false;
   };
-  static constexpr uint8_t kTouchRingCap = 64;
+  static constexpr uint16_t kTouchRingCap = 256;
 
   void pushTouchSample(int16_t x, int16_t y, uint16_t flags);
   bool loadAndInitDessen();
@@ -139,8 +139,8 @@ class DessenAppActivity final : public Activity {
   std::string errorDetail_;
 
   TouchSample touchRing_[kTouchRingCap]{};
-  std::atomic<uint8_t> touchHead_{0};
-  std::atomic<uint8_t> touchTail_{0};
+  std::atomic<uint16_t> touchHead_{0};
+  std::atomic<uint16_t> touchTail_{0};
   bool touchWasDown_ = false;
   int16_t touchLastX_ = -1;
   int16_t touchLastY_ = -1;

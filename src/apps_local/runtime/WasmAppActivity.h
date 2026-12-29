@@ -86,7 +86,7 @@ class WasmAppActivity final : public Activity {
     int16_t y = 0;
     uint8_t flags = 0;  // 1=down, 2=move, 4=up
   };
-  static constexpr uint8_t kTouchRingCap = 64;
+  static constexpr uint16_t kTouchRingCap = 256;
   void pushTouchSample(int16_t x, int16_t y, uint8_t flags);
 
   bool loadAndInitWasm();
@@ -132,8 +132,9 @@ class WasmAppActivity final : public Activity {
   std::string errorDetail_;
 
   TouchSample touchRing_[kTouchRingCap]{};
-  std::atomic<uint8_t> touchHead_{0};
-  std::atomic<uint8_t> touchTail_{0};
+  std::atomic<uint16_t> touchHead_{0};
+  std::atomic<uint16_t> touchTail_{0};
+  bool usesTouchStream_ = false;
   bool touchWasDown_ = false;
   int16_t touchLastX_ = -1;
   int16_t touchLastY_ = -1;

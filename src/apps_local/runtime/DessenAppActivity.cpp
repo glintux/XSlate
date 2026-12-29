@@ -717,11 +717,14 @@ void DessenAppActivity::linkStop() {
 }
 
 void DessenAppActivity::pushTouchSample(const int16_t x, const int16_t y, const uint16_t flags) {
-  const uint8_t head = touchHead_.load(std::memory_order_relaxed);
-  const uint8_t next = static_cast<uint8_t>((head + 1) % kTouchRingCap);
-  if (next == touchTail_.load(std::memory_order_acquire)) return;
+  const uint16_t head = touchHead_.load(std::memory_order_relaxed);
+  const uint16_t tail = touchTail_.load(std::memory_order_acquire);
+  const uint16_t used = static_cast<uint16_t>((head + kTouchRingCap - tail) % kTouchRingCap);
+  // Reserve 2 slots so down/up edges still fit even if a long stroke fills move slots.
+  const uint16_t limit = (flags == DSN_XS_TOUCH_MOVE) ? (kTouchRingCap - 3) : (kTouchRingCap - 1);
+  if (used >= limit) return;
   touchRing_[head] = {x, y, flags};
-  touchHead_.store(next, std::memory_order_release);
+  touchHead_.store(static_cast<uint16_t>((head + 1) % kTouchRingCap), std::memory_order_release);
 }
 
 bool DessenAppActivity::hasPendingTouch() const {
@@ -729,10 +732,10 @@ bool DessenAppActivity::hasPendingTouch() const {
 }
 
 bool DessenAppActivity::popTouchSample(int16_t& x, int16_t& y, uint16_t& flags) {
-  const uint8_t tail = touchTail_.load(std::memory_order_relaxed);
+  const uint16_t tail = touchTail_.load(std::memory_order_relaxed);
   if (tail == touchHead_.load(std::memory_order_acquire)) return false;
   const TouchSample s = touchRing_[tail];
-  touchTail_.store(static_cast<uint8_t>((tail + 1) % kTouchRingCap), std::memory_order_release);
+  touchTail_.store(static_cast<uint16_t>((tail + 1) % kTouchRingCap), std::memory_order_release);
   x = static_cast<int16_t>(s.x - safeInsetLeft_);
   y = static_cast<int16_t>(s.y - safeInsetTop_);
   flags = s.flags;
@@ -886,6 +889,9 @@ void DessenAppActivity::loop() {
   // Capture stroke points BEFORE acquiring RenderLock so fast drags keep
   // collecting smooth samples while the e-ink display refreshes.
   if (touchDownEdge) {
+    if (touchWasDown_) {
+      pushTouchSample(touchLastX_, touchLastY_, DSN_XS_TOUCH_UP);
+    }
     touchWasDown_ = true;
     touchLastX_ = static_cast<int16_t>(tx);
     touchLastY_ = static_cast<int16_t>(ty);
@@ -904,7 +910,7 @@ void DessenAppActivity::loop() {
       pushTouchSample(cx, cy, DSN_XS_TOUCH_MOVE);
     }
   }
-  if (touchUpEdge && touchWasDown_) {
+  if ((touchUpEdge || (!touchHeld && !touchDownEdge)) && touchWasDown_) {
     touchWasDown_ = false;
     pushTouchSample(touchLastX_, touchLastY_, DSN_XS_TOUCH_UP);
   }

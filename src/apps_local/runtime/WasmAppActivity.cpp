@@ -270,11 +270,36 @@ m3ApiRawFunction(host_gfx_blit_1bpp) {
   const uint32_t stride = static_cast<uint32_t>((w + 7) / 8);
   m3ApiCheckMem(bits, stride * static_cast<uint32_t>(h));
   auto* app = hostOf(runtime);
+  const bool isBlack = (black != 0);
+  const int32_t fullBytes = w >> 3;
   for (int32_t row = 0; row < h; ++row) {
     const uint8_t* src = bits + row * stride;
-    for (int32_t col = 0; col < w; ++col) {
+    const int32_t py = y + row;
+    int32_t runStart = -1;
+    for (int32_t b = 0; b < fullBytes; ++b) {
+      const uint8_t byte = src[b];
+      if (byte == 0xFF) {
+        if (runStart < 0) runStart = b << 3;
+        continue;
+      }
+      if (runStart >= 0) {
+        app->gfx().fillRect(x + runStart, py, (b << 3) - runStart, 1, isBlack);
+        runStart = -1;
+      }
+      if (byte == 0x00) continue;
+      const int32_t baseX = x + (b << 3);
+      for (int32_t bit = 0; bit < 8; ++bit) {
+        if (byte & (0x80u >> bit)) {
+          app->gfx().drawPixel(baseX + bit, py, isBlack);
+        }
+      }
+    }
+    if (runStart >= 0) {
+      app->gfx().fillRect(x + runStart, py, (fullBytes << 3) - runStart, 1, isBlack);
+    }
+    for (int32_t col = fullBytes << 3; col < w; ++col) {
       if (src[col >> 3] & (0x80u >> (col & 7))) {
-        app->gfx().drawPixel(x + col, y + row, black != 0);
+        app->gfx().drawPixel(x + col, py, isBlack);
       }
     }
   }
@@ -1224,18 +1249,22 @@ int32_t WasmAppActivity::readImuAccelMg(int32_t out3[3]) const {
 }
 
 void WasmAppActivity::pushTouchSample(const int16_t x, const int16_t y, const uint8_t flags) {
-  const uint8_t head = touchHead_.load(std::memory_order_relaxed);
-  const uint8_t next = static_cast<uint8_t>((head + 1) % kTouchRingCap);
-  if (next == touchTail_.load(std::memory_order_acquire)) return;  // ring full
+  const uint16_t head = touchHead_.load(std::memory_order_relaxed);
+  const uint16_t tail = touchTail_.load(std::memory_order_acquire);
+  const uint16_t used = static_cast<uint16_t>((head + kTouchRingCap - tail) % kTouchRingCap);
+  // Reserve 2 slots so down/up edges still fit even if a long stroke fills move slots.
+  const uint16_t limit = (flags == 2) ? (kTouchRingCap - 3) : (kTouchRingCap - 1);
+  if (used >= limit) return;
   touchRing_[head] = {x, y, flags};
-  touchHead_.store(next, std::memory_order_release);
+  touchHead_.store(static_cast<uint16_t>((head + 1) % kTouchRingCap), std::memory_order_release);
 }
 
 bool WasmAppActivity::popTouchSample(int32_t& x, int32_t& y, int32_t& flags) {
-  const uint8_t tail = touchTail_.load(std::memory_order_relaxed);
+  usesTouchStream_ = true;
+  const uint16_t tail = touchTail_.load(std::memory_order_relaxed);
   if (tail == touchHead_.load(std::memory_order_acquire)) return false;
   const TouchSample s = touchRing_[tail];
-  touchTail_.store(static_cast<uint8_t>((tail + 1) % kTouchRingCap), std::memory_order_release);
+  touchTail_.store(static_cast<uint16_t>((tail + 1) % kTouchRingCap), std::memory_order_release);
   x = s.x;
   y = s.y;
   flags = s.flags;
@@ -1434,6 +1463,9 @@ void WasmAppActivity::loop() {
   // Capture stroke points BEFORE acquiring RenderLock so fast drags keep
   // collecting smooth samples while the e-ink display refreshes.
   if (touchDownEdge) {
+    if (touchWasDown_) {
+      pushTouchSample(touchLastX_, touchLastY_, 4);
+    }
     touchWasDown_ = true;
     touchLastX_ = static_cast<int16_t>(tx);
     touchLastY_ = static_cast<int16_t>(ty);
@@ -1452,16 +1484,20 @@ void WasmAppActivity::loop() {
       pushTouchSample(cx, cy, 2);
     }
   }
-  if (touchUpEdge && touchWasDown_) {
+  if ((touchUpEdge || (!touchHeld && !touchDownEdge)) && touchWasDown_) {
     touchWasDown_ = false;
     pushTouchSample(touchLastX_, touchLastY_, 4);
   }
   const bool hasTouch = touchDownEdge || touchHeld || touchUpEdge;
+  // Never block Core 0 on RenderLock for held drags, and never block at all for
+  // apps consuming the lock-free touch sample stream (otherwise displayBuffer()
+  // stalls touch polling for 350-950ms and turns strokes into dots or chords).
+  const bool blockForLock = hasInput || (!usesTouchStream_ && (touchDownEdge || touchUpEdge));
 
   bool shouldLeave = false;
   bool shouldOpenKb = false;
   {
-    RenderLock lock((hasInput || hasTouch) ? RenderLock::Mode::Blocking : RenderLock::Mode::Try);
+    RenderLock lock(blockForLock ? RenderLock::Mode::Blocking : RenderLock::Mode::Try);
     if (!lock.ownsLock()) return;
 
     loopHasInput_ = hasInput || hasTouch;
