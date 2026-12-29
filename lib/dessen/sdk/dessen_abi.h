@@ -1,0 +1,229 @@
+// dessen app ABI constants, shared by apps and hosts. The call list itself is
+// generated from abi/freeink.api (see dessen_sysnums.h).
+#pragma once
+#include "dessen_sysnums.h"
+
+#define DSN_MAGIC 0x314e5344u // "DSN1", little-endian
+#define DSN_API_VERSION 1
+
+// App image header, at guest address 0. The image is loaded at 0 and the rest
+// of memory is zeroed, so .bss needs no startup code.
+//   u32 magic, u32 mem_size (bytes requested), u32 entry, u32 api_version
+#define DSN_HEADER_SIZE 16
+// Set in api_version when the image uses compressed (RV32C) instructions, as
+// rv32imc builds do (crt0.S and the Rust SDK set it from the target). A VM
+// built with DVM_RVC=0 refuses such an image; one from before RV32C reads the
+// whole word as the version, so it refuses it too.
+#define DSN_IMAGE_RVC 0x80000000u
+
+// Calls: number in a7, arguments in a0..a6, result in a0.
+
+// The exit code of an app that panicked. The SDK's panic handler (C:
+// dsn_panic in dessen.h) writes why to crash_report.txt in the app's own folder
+// (fs_app_dir), makes the desktop call panic (6: the runner keeps the first
+// DSN_PANIC_TEXT_MAX bytes and says them), then exits with it.
+#define DSN_EXIT_PANIC 112
+#define DSN_PANIC_TEXT_MAX 256
+// The exit code of an app the board cannot drive: dsn_require's (C) and
+// app::require's (Rust), and the desktop runner's when a manifest's
+// "requires" asks for what the board lacks.
+#define DSN_EXIT_NEEDS 103
+
+#define DSN_WHITE 0
+#define DSN_BLACK 1
+#define DSN_LIGHT_GRAY 2
+#define DSN_DARK_GRAY 3
+#define DSN_SCRIM 4  // fill only: light-gray ink over what is there, the background left showing
+
+// Fonts are the firmware's own, so text matches the rest of the device.
+#define DSN_FONT_SMALL 0
+#define DSN_FONT_BODY 1
+#define DSN_FONT_TITLE 2
+// A font may also be a size in points, from DSN_FONT_PT_MIN to DSN_FONT_PT_MAX:
+// the firmware's built-in reading font at that size, whatever menu font is set.
+#define DSN_FONT_PT_MIN 8
+#define DSN_FONT_PT_MAX 22
+
+#define DSN_ALIGN_LEFT 0
+#define DSN_ALIGN_CENTER 1
+#define DSN_ALIGN_RIGHT 2
+
+#define DSN_TEXT_BOLD 1
+#define DSN_TEXT_INVERTED 2
+#define DSN_TEXT_ROT_CW90 4   // draw text rotated 90 CW (vertical, e.g. a book spine)
+#define DSN_TEXT_ROT_CCW90 8  // rotated 90 CCW (vertical, reads bottom-to-top)
+
+#define DSN_CORNERS_ALL 15
+
+// 1-bit bitmaps, row-major, most significant bit first. Either way only the
+// ink pixels are drawn, in the given colour; the rest is left as it was.
+#define DSN_BITMAP_MASK 0 // clear bits are ink (the firmware's icon format)
+#define DSN_BITMAP_BW 1   // set bits are ink
+#define DSN_BITMAP_CENTER 0
+#define DSN_BITMAP_STRETCH 1
+
+#ifndef __ASSEMBLER__
+#include <stdint.h>
+// Filled in by dsn_device(). Apps draw inside the safe area, so width/height
+// here (and from dsn_screen) already exclude bezels and rounded corners.
+typedef struct {
+  uint16_t width, height;           // drawable area
+  uint16_t panel_width, panel_height;
+  uint16_t inset_top, inset_right, inset_bottom, inset_left; // what was excluded
+  uint16_t min_touch;               // smallest comfortable tap target, in pixels
+  uint8_t has_touch, has_buttons;
+  uint8_t orientation;              // 0 portrait, 1 landscape cw, 2 inverted, 3 landscape ccw
+  // 1: the board has PSRAM, for an app that adapts to it, or that cannot run
+  // without it and says so at start. Once a spare byte, so a host from before
+  // it answers 0.
+  uint8_t has_psram;
+  // Height of the band along the bottom of the drawable area where the host
+  // draws button hints (dsn_button_hints), in pixels. 0: this device shows
+  // none (a touch board, no keys, or keys not along the bottom as it is
+  // turned), so the whole area is the app's.
+  uint16_t hint_height;
+} dsn_device_info;
+#endif
+
+// dsn_button_hints(): one line per action, in this order, '\n' between them.
+// An empty or missing line means no hint for that action.
+#define DSN_HINT_LABEL_MAX 32  // bytes per label
+
+// dsn_describe(): what an app drew in a rectangle, for tests (a desktop call:
+// the firmware has none). One report, lines split by '\n': a kind (a word: a-z 0-9 - _),
+// a label (may be empty or left out), then key=value properties, e.g.
+// "button\nNew Shelf\nstyle=prominent". Printable text only.
+#define DSN_DESCRIBE_MAX 512      // bytes in a whole report
+#define DSN_DESCRIBE_WORD_MAX 24  // bytes in a kind or a property key
+#define DSN_DESCRIBE_LABEL_MAX 200
+#define DSN_DESCRIBE_VALUE_MAX 100
+#define DSN_DESCRIBE_PROPS_MAX 16
+// Events: type in the low 8 bits. A tap also carries x in bits 8-19 and y in
+// bits 20-31, in the same safe-area coordinates used for drawing. Apps get semantic actions, never raw device buttons, so one app
+// works on button-only and touch boards.
+#define DSN_EV_CONFIRM 1
+#define DSN_EV_BACK 2
+#define DSN_EV_PREV 3  // Up button / focus-prev
+#define DSN_EV_NEXT 4  // Down button / focus-next
+#define DSN_EV_TAP 5         // carries x, y
+#define DSN_EV_LONG_PRESS 6  // press and hold; carries x, y like a tap
+#define DSN_EV_SWIPE_UP 7    // the four directional touch swipes (no coordinates)
+#define DSN_EV_SWIPE_DOWN 8
+#define DSN_EV_SWIPE_LEFT 9
+#define DSN_EV_SWIPE_RIGHT 10
+// On PREV/NEXT: the key was Left or Right rather than Up or Down. Apps that
+// read only DSN_EV_TYPE see the same PREV/NEXT either way.
+#define DSN_EV_SIDEWAYS 0x100u
+// On CONFIRM: the key was held past the firmware's long press, the keys' own
+// press-and-hold. Apps that read only DSN_EV_TYPE see a plain CONFIRM.
+#define DSN_EV_HELD 0x200u
+#define DSN_EV_TYPE(e) ((e) & 0xff)
+#define DSN_EV_X(e) (((e) >> 8) & 0xfff)
+#define DSN_EV_Y(e) (((e) >> 20) & 0xfff)
+
+// ---- Capability ABI (see docs/proposed-capabilities.md) ----
+
+// Error returns (negative), shared by all capability calls.
+#define DSN_ERR_INVALID     (-1)  // bad argument (failed a range check)
+#define DSN_ERR_IO          (-2)  // storage or transport failure
+#define DSN_ERR_TOO_BIG     (-3)  // did not fit the app's buffer (nothing written)
+#define DSN_ERR_UNAVAILABLE (-4)  // host has no such service / board lacks the part
+#define DSN_ERR_DENIED      (-5)  // refused by host policy, or by the server (fetch_to_sd: a 401 or 403)
+#define DSN_ERR_CANCELLED   (-6)  // the reader stopped it (fetch_to_sd: Back or Home); nothing was kept
+#define DSN_ERR_FORMAT      (-7)  // data the host cannot read (image_convert: not a JPEG or PNG it decodes)
+
+// hash() / rsa_sign() algorithm
+#define DSN_HASH_SHA1   1
+#define DSN_HASH_SHA256 2
+
+// aes_cbc() flags
+#define DSN_AES_DECRYPT 0  // default direction bit
+#define DSN_AES_ENCRYPT 1
+#define DSN_AES_NOPAD   2  // OR in: skip PKCS#7 — caller pads/unpads itself
+
+// rsa_decrypt() flags
+#define DSN_RSA_PKCS1 0  // strip PKCS#1 v1.5 type-2 padding (default)
+#define DSN_RSA_RAW   1  // return the raw modulus-sized block, caller unpads
+
+// rsa_sign() flags (OR into the algo byte)
+#define DSN_SIGN_NODIGESTINFO 0x80  // sign the bare digest, no DigestInfo prefix
+
+// Book paths contain up to a 255-byte folder, a slash and a 255-byte filename.
+#define DSN_BOOK_PATH_MAX 511
+#define DSN_SHELF_PAGE_MAX 8
+#define DSN_SHELF_RECORD_MAX (DSN_BOOK_PATH_MAX + 2 * 255 + 6)
+
+// open_home() destinations (the firmware's home-screen menu items).
+#define DSN_HOME_FILES 0
+#define DSN_HOME_LIBRARY 1
+#define DSN_HOME_PLUGINS 2
+#define DSN_HOME_OPDS 3
+#define DSN_HOME_TRANSFER 4
+#define DSN_HOME_SETTINGS 5
+
+// open_book/settings/browser/home return these only on failure (the call normally
+// ends the app). DSN_ERR_UNAVAILABLE means the host has no launcher.
+
+// battery() power state (second byte of the result)
+// Local wall-clock for clock(): fill with dsn_clock(&c, sizeof c). All fields 0
+// on failure (returns DSN_ERR_UNAVAILABLE when the clock is unset).
+#ifndef __ASSEMBLER__
+typedef struct {
+  unsigned short year;  // e.g. 2026
+  unsigned char month;  // 1-12
+  unsigned char day;    // 1-31
+  unsigned char hour;   // 0-23
+  unsigned char minute; // 0-59
+  unsigned char second; // 0-59
+  unsigned char weekday;// 0=Sun .. 6=Sat
+} dsn_clock_t;  /* 8 bytes */
+#endif
+
+#define DSN_PWR_UNKNOWN  0
+#define DSN_PWR_BATTERY  1
+#define DSN_PWR_CHARGING 2
+#define DSN_PWR_EXTERNAL 3
+#define DSN_PWR_FULL     4
+
+// ---- XSlate extension ABI constants (syscalls 160-191) ----
+
+// Refresh modes for xs_refresh(). DSN_REFRESH_DEFAULT preserves upstream refresh().
+#define DSN_REFRESH_FAST    0
+#define DSN_REFRESH_HALF    1
+#define DSN_REFRESH_FULL    2
+#define DSN_REFRESH_DEFAULT 0xff
+
+// Toybox font IDs for xs_draw_text(), xs_measure_text(), xs_ui_metric().
+#define DSN_XS_FONT_TILE  0
+#define DSN_XS_FONT_UI    1
+#define DSN_XS_FONT_LARGE 2
+#define DSN_XS_FONT_HUGE  3
+
+// UI metric IDs for xs_ui_metric().
+#define DSN_XS_METRIC_LINE_HEIGHT   0
+#define DSN_XS_METRIC_INK_HEIGHT    1
+#define DSN_XS_METRIC_CAP_HEIGHT    2
+#define DSN_XS_METRIC_CHROME_HEIGHT 3
+#define DSN_XS_METRIC_BODY_TOP      4
+#define DSN_XS_METRIC_MARGIN        5
+#define DSN_XS_METRIC_GUTTER        6
+
+// Keyboard input types for xs_text_input().
+#define DSN_XS_KB_TEXT     0
+#define DSN_XS_KB_PASSWORD 1
+#define DSN_XS_KB_URL      2
+
+// Buffered touch sample flags and wire struct for xs_touch_pop().
+#define DSN_XS_TOUCH_DOWN 1
+#define DSN_XS_TOUCH_MOVE 2
+#define DSN_XS_TOUCH_UP   4
+
+#define DSN_XS_SLEEP_AGENDA_MAX 1536
+
+#ifndef __ASSEMBLER__
+typedef struct {
+  int16_t x;
+  int16_t y;
+  uint16_t flags;
+} dsn_touch_sample_t; /* 6 bytes */
+#endif
