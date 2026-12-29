@@ -55,6 +55,7 @@ class GfxRenderer {
     lastLineY = y;
     ++drawnLineCount;
   }
+  void drawPixel(int, int, bool = true) const {}
   mutable std::string boxPaints;
   void fillRect(int, int, int, int, bool = true) const { boxPaints += 'b'; }
   void fillRectDither(int, int, int, int, Color) const { boxPaints += 's'; }

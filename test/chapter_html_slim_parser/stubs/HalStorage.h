@@ -102,5 +102,4 @@ class HalStorage {
 
 #define Storage HalStorage::getInstance()
 
-inline uint32_t millis() { return 0; }
-inline void delay(uint32_t) {}
+#include "Arduino.h"
