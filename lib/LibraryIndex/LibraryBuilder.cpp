@@ -84,6 +84,12 @@ bool sortKeyLess(const SortKey& a, const SortKey& b) {
   return a.ordinal < b.ordinal;
 }
 
+void putBigEndian64(char* dst, const uint64_t value) {
+  for (size_t i = 0; i < sizeof(uint64_t); i++) {
+    dst[i] = static_cast<char>((value >> ((sizeof(uint64_t) - 1 - i) * 8)) & 0xFFu);
+  }
+}
+
 // Let FreeRTOS run the idle task during every long phase, including builds
 // without a UI callback and the sort/emit work after the directory walk. The
 // counter keeps the delay out of tight per-byte operations while bounding CPU
@@ -344,16 +350,18 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
   const bool extractionExpected = st.readMetadata && (FsHelpers::hasEpubExtension(name) || isXtc);
   const uint8_t expectedStatus = extractionExpected ? CLIX_METADATA_EXTRACTED : CLIX_METADATA_NOT_ATTEMPTED;
   bool reuseMetadata = false;
+  bool reuseSortKeys = false;
   ClixRecord priorRecord{};
   if (priorIndex >= 0) {
     if (!st.previous->readRecord(priorOrdinal(st.prior[priorIndex]), priorRecord)) {
       st.failed = true;
       return false;
     }
-    reuseMetadata =
-        st.prior[priorIndex].fileSize == fileSize && modificationTime != 0 &&
-        priorRecord.modificationTime == modificationTime && st.previous->header().foldVersion == CLIX_FOLD_VERSION &&
-        st.previous->header().metadataEnabled == st.readMetadata && priorRecord.metadataStatus == expectedStatus;
+    reuseMetadata = st.prior[priorIndex].fileSize == fileSize && modificationTime != 0 &&
+                    priorRecord.modificationTime == modificationTime &&
+                    st.previous->header().metadataEnabled == st.readMetadata &&
+                    priorRecord.metadataStatus == expectedStatus;
+    reuseSortKeys = reuseMetadata && st.previous->header().foldVersion == CLIX_FOLD_VERSION;
   }
 
   if (reuseMetadata) {
@@ -421,8 +429,8 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
 
   // An absent author is a fact, not a gap to fill: the row joins the Unknown
   // group rather than borrowing a name from its surroundings.
-  const std::string folded = reuseMetadata ? std::string() : fold(title);
-  const std::string key = reuseMetadata ? std::string() : authorKey(author);
+  const std::string folded = reuseSortKeys ? std::string() : fold(title);
+  const std::string displayAuthor = cleanPersonName(author);
 
   entry.record.fileSize = fileSize;
   entry.record.modificationTime = modificationTime;
@@ -449,17 +457,30 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
   const std::string& shownTitle = titleFromBook ? title : kNoTitle;
   entry.titleLen = static_cast<uint8_t>(std::min<size_t>(shownTitle.size(), STAGE_NAME_BYTES));
   if (entry.titleLen > 0) memcpy(entry.title, shownTitle.data(), entry.titleLen);
-  if (!reuseMetadata) {
+  if (!reuseSortKeys) {
     const size_t foldBytes = std::min(folded.size(), CLIX_FOLD_BYTES);
     entry.record.foldLen = static_cast<uint8_t>(utf8SafeTruncateBuffer(folded.data(), static_cast<int>(foldBytes)));
-    entry.record.authorKeyLen = static_cast<uint8_t>(std::min(key.size(), CLIX_AUTHOR_KEY_BYTES));
+    memset(entry.record.fold, 0, sizeof(entry.record.fold));
+    memset(entry.record.authorKey, 0, sizeof(entry.record.authorKey));
     memcpy(entry.record.fold, folded.data(), entry.record.foldLen);
-    memcpy(entry.record.authorKey, key.data(), entry.record.authorKeyLen);
+    entry.record.authorKeyLen = 0;
+    // The source spelling may already have been clipped by a prior index.
+    // A UTF-8 cut can leave up to three unused bytes, so decline to merge
+    // near-capacity spellings rather than guess from an incomplete author.
+    const std::string key = displayAuthor.size() < STAGE_AUTHOR_BYTES - 3 ? authorKey(displayAuthor) : std::string();
+    if (!key.empty()) {
+      // Keep the 128-byte record stride and fixed-size sort run. A non-FF
+      // marker separates every fingerprint from the missing-author sentinel.
+      static_assert(CLIX_AUTHOR_KEY_BYTES >= 1 + sizeof(uint64_t));
+      entry.record.authorKey[0] = 1;
+      putBigEndian64(entry.record.authorKey + 1, clixPathHash(key.data(), key.size()));
+      entry.record.authorKeyLen = 1 + sizeof(uint64_t);
+    }
   }
   memcpy(entry.name, name.data(), entry.record.nameLen);
 
-  const std::string displayAuthor = cleanPersonName(author);
-  entry.authorLen = static_cast<uint8_t>(std::min(displayAuthor.size(), STAGE_AUTHOR_BYTES));
+  entry.authorLen = static_cast<uint8_t>(utf8SafeTruncateBuffer(
+      displayAuthor.data(), static_cast<int>(std::min(displayAuthor.size(), STAGE_AUTHOR_BYTES))));
   memcpy(entry.author, displayAuthor.data(), entry.authorLen);
 
   st.stageOut->write(&entry, STAGE_STRIDE);
@@ -740,19 +761,19 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
 
   // --- one spelling per person --------------------------------------------
   //
-  // The author KEY already merges "Xun, Lu", "Lu Xun_" and
-  // "Lu Xun [Xun, Lu]" into one identity, because its tokens are
-  // sorted. The displayed STRING is still whatever each filename happened to
-  // carry, so one person appears under several spellings in the same list.
+  // The author fingerprint groups candidate spellings of one person (merging
+  // "Xun, Lu", "Lu Xun_" and "Lu Xun [Xun, Lu]" into one run). The displayed
+  // STRING is still whatever each filename happened to carry, so one person
+  // appears under several spellings in the same list.
   //
-  // Fix: within each key group show the spelling that occurs most often, ties
-  // broken by the shortest and then alphabetically. It never invents or reorders
-  // a name — it picks one of the strings that actually exist — which is what
-  // keeps "Lu Xun" and "Natsume Soseki" safe from a forename/surname rule
+  // Fix: within each verified identity group show the spelling that occurs most
+  // often, ties broken by the shortest and then alphabetically. It never invents
+  // or reorders a name — it picks one of the strings that actually exist — which
+  // is what keeps "Lu Xun" and "Natsume Soseki" safe from a forename/surname rule
   // that would confidently get them backwards.
   //
-  // authorSort is already grouped: books by one person are contiguous in it. So
-  // this is one walk over the runs, holding only the current run's spellings.
+  // authorSort is already grouped by fingerprint: candidate books are contiguous
+  // in it. Each run verifies every member's full normalized authorKey before voting.
   std::unique_ptr<uint16_t[]> canonicalFrom;
   std::unique_ptr<SpellingSlot[]> spellingScratch;
   if (authorSort && n > 1) {
@@ -774,7 +795,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
   }
   if (!ioFailed && canonicalFrom && spellingScratch && authorSort && n > 1) {
     uint16_t runStart = 0;
-    while (runStart < n) {
+    while (!ioFailed && runStart < n) {
       serviceBuilder(serviceUnits);
       uint16_t runEnd = runStart + 1;
       while (runEnd < n &&
@@ -795,6 +816,8 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
         // point: one person has two or three spellings on a real card, however
         // many books they wrote, so this holds a handful of short strings instead
         // of one per book.
+        bool vote = true;
+        std::string identity;
         uint8_t spellingCount = 0;
 
         for (uint16_t a = runStart; a < runEnd; a++) {
@@ -802,14 +825,28 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
           const uint16_t ord = authorSort[a].ordinal;
           uint8_t len = 0;
           if (!readStageAt(static_cast<uint64_t>(order[ord]) * STAGE_STRIDE + offsetof(StagedEntry, authorLen), &len,
-                           sizeof(len)))
+                           sizeof(len))) {
+            vote = false;
             break;
-          if (len == 0) continue;
+          }
 
           char buf[STAGE_AUTHOR_BYTES];
           const size_t want = std::min<size_t>(len, sizeof(buf));
-          if (!readStageAt(static_cast<uint64_t>(order[ord]) * STAGE_STRIDE + offsetof(StagedEntry, author), buf, want))
+          if (want > 0 && !readStageAt(static_cast<uint64_t>(order[ord]) * STAGE_STRIDE + offsetof(StagedEntry, author),
+                                       buf, want)) {
+            vote = false;
             break;
+          }
+          // A fingerprint is only a candidate group. Verify every complete
+          // normalized source name, including when the spelling table is full.
+          const std::string candidate =
+              want < STAGE_AUTHOR_BYTES - 3 ? authorKey(std::string_view(buf, want)) : std::string();
+          if (candidate.empty() || (a != runStart && candidate != identity)) {
+            // A collision or incomplete identity: retain each source spelling.
+            vote = false;
+            break;
+          }
+          if (a == runStart) identity = candidate;
           bool merged = false;
           for (uint8_t i = 0; i < spellingCount; i++) {
             SpellingSlot& sp = spellingScratch[i];
@@ -831,25 +868,27 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
           }
         }
 
-        uint16_t bestOrdinal = authorSort[runStart].ordinal;
-        int bestScore = -1;
-        size_t bestLen = 0;
-        const char* bestText = nullptr;
-        for (uint8_t i = 0; i < spellingCount; i++) {
-          const SpellingSlot& sp = spellingScratch[i];
-          const bool better = sp.count > bestScore || (sp.count == bestScore && sp.len < bestLen) ||
-                              (sp.count == bestScore && sp.len == bestLen &&
-                               (bestText == nullptr || memcmp(sp.text, bestText, sp.len) < 0));
-          if (better) {
-            bestScore = sp.count;
-            bestLen = sp.len;
-            bestText = sp.text;
-            bestOrdinal = sp.ordinal;
+        if (vote && !ioFailed && spellingCount > 0) {
+          uint16_t bestOrdinal = authorSort[runStart].ordinal;
+          int bestScore = -1;
+          size_t bestLen = 0;
+          const char* bestText = nullptr;
+          for (uint8_t i = 0; i < spellingCount; i++) {
+            const SpellingSlot& sp = spellingScratch[i];
+            const bool better = sp.count > bestScore || (sp.count == bestScore && sp.len < bestLen) ||
+                                (sp.count == bestScore && sp.len == bestLen &&
+                                 (bestText == nullptr || memcmp(sp.text, bestText, sp.len) < 0));
+            if (better) {
+              bestScore = sp.count;
+              bestLen = sp.len;
+              bestText = sp.text;
+              bestOrdinal = sp.ordinal;
+            }
           }
-        }
-        for (uint16_t a = runStart; a < runEnd; a++) {
-          serviceBuilder(serviceUnits);
-          canonicalFrom[authorSort[a].ordinal] = bestOrdinal;
+          for (uint16_t a = runStart; a < runEnd; a++) {
+            serviceBuilder(serviceUnits);
+            canonicalFrom[authorSort[a].ordinal] = bestOrdinal;
+          }
         }
       }
       runStart = runEnd;
@@ -858,8 +897,9 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
 
   // --- re-sort by surname --------------------------------------------------
   //
-  // The pass above had to run in authorKey order, because that is what puts one
-  // author's books in a single run for the spelling vote. But authorKey sorts a
+  // The pass above had to run in author fingerprint order, because that is what
+  // puts candidate books for one person in a single run for identity verification
+  // and the spelling vote. But authorKey sorts a
   // name's WORDS — the property that lets "Victor Hugo" and "Hugo Victor" be
   // recognised as one person — so ordering by it files Herman Melville under B.
   //
@@ -1246,8 +1286,8 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
   stats.unchanged = st.reused;
   stats.enriched = st.enriched;
 
-  if (previous.isOpen() && st.books == priorCount && st.reused == priorCount && stats.metadataReused == priorCount &&
-      st.unreadableSkipped == 0) {
+  if (previous.isOpen() && previous.header().foldVersion == CLIX_FOLD_VERSION && st.books == priorCount &&
+      st.reused == priorCount && stats.metadataReused == priorCount && st.unreadableSkipped == 0) {
     previous.close();
     Storage.remove(STAGE_PATH);
     Storage.remove(folderStagePath.c_str());

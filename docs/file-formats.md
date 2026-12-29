@@ -708,6 +708,12 @@ filesystem reports no time. Fold version 3 introduced the timestamp key; a
 fold bump rebuilds ranks while preserving `firstSeen`.
 Fold version 4 preserves leading articles in title sort and search keys.
 Fold version 5 drops all Unicode 18.0 Hebrew combining marks, including U+05C8 and U+05C9.
+Fold version 6 replaces the truncated 12-byte author key with a marker byte plus
+a 64-bit fingerprint of the complete normalized author identity, verified against
+the full `authorKey()` before spelling reconciliation. Ambiguous, incomplete, or
+colliding identities retain their original spellings. The record stride is
+unchanged, and rebuilding from a stale fold version reuses stored source metadata
+while recomputing fold keys/fingerprints and preserving arrival history.
 
 Sections are 512-byte aligned so each starts on an SD block boundary.
 
@@ -718,9 +724,12 @@ offset table, and read a screenful in one 4 KB block. `static_assert` enforces i
 
 Each record carries `fold[96]`, the title normalised for search and sorting —
 accents stripped, case dropped, leading articles preserved — and `authorKey[12]`,
-the author's words folded and sorted so that "Victor Hugo" and "Hugo Victor" group as
-one person. `authorKey` is a GROUPING key, not an ordering one: the shelf orders by
-surname, derived separately from the display name.
+a marker byte plus a 64-bit fingerprint of the complete folded and sorted author
+identity so that "Victor Hugo" and "Hugo Victor" are candidate matches without
+truncating away distinguishing surnames. `authorKey` is a candidate GROUPING
+fingerprint, not an ordering key (the shelf orders by surname, derived separately
+from the display name) and not the final identity (the spelling vote compares the
+full normalized source names).
 
 The byte before the folded title records metadata extraction status: not
 attempted, extracted, or failed. The final four bytes contain the packed FAT
@@ -755,14 +764,15 @@ display reads still stop at the author or title fields and retain their offsets.
 ### Freshness and unchanged rebuilds
 
 Reconciliation treats the persisted 64-bit complete-path fingerprint as the
-book identity. Metadata is reused only when the fingerprint, size, nonzero FAT
-timestamp, fold version, metadata mode, and expected extraction status agree.
+book identity. Metadata is reused when the fingerprint, size, nonzero FAT
+timestamp, metadata mode, and expected extraction status agree; sort keys and
+author fingerprints are reused only when the fold version also matches.
 EPUBs with a zero timestamp or a previous extraction failure are parsed again.
 
-If every current record reuses metadata, the old and new counts agree, and no
-unreadable entry was seen, the staging files are discarded and the live index is
-left byte-for-byte unchanged. A normal rebuild action is therefore a freshness
-check, not a forced metadata reread.
+If every current record reuses metadata, the fold version matches, the old and
+new counts agree, and no unreadable entry was seen, the staging files are
+discarded and the live index is left byte-for-byte unchanged. A normal rebuild
+action is therefore a freshness check, not a forced metadata reread.
 
 ### Header flags
 
