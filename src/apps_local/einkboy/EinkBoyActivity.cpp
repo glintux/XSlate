@@ -1778,6 +1778,8 @@ bool EinkBoyActivity::initEmulator() {
       cartRamSize = saveSize;
     }
     gb_init_lcd(gb, &EinkBoyActivity::lcdDrawLine);
+    lastConsumeUs32.store(static_cast<uint32_t>(nowMicros()), std::memory_order_relaxed);
+    consumePeriodUs32.store(static_cast<uint32_t>(DISPLAY_PERIOD_US), std::memory_order_relaxed);
   }
 
   frameBuffers[0] = allocPsramBytes(einkboy::kFrameBytes);
@@ -2053,6 +2055,8 @@ void EinkBoyActivity::runEmulation(const uint64_t nowUs) {
         break;
       }
     } else {
+      gb->direct.frame_skip = 1;
+      gb->display.frame_skip_count = draw ? 1 : 0;
       hasPeanutJmp = true;
       if (setjmp(peanutFrameJmp) == 0) {
         gb_run_frame(gb);
@@ -2073,7 +2077,6 @@ void EinkBoyActivity::runEmulation(const uint64_t nowUs) {
 }
 
 bool EinkBoyActivity::shouldDrawFrame(const uint64_t nowUs) const {
-  if (!useWalnutCgb) return true;
   if (readyFrame.load(std::memory_order_acquire) == 0xFF) return true;
   const uint32_t sinceConsume = static_cast<uint32_t>(nowUs) - lastConsumeUs32.load(std::memory_order_relaxed);
   return sinceConsume + DRAW_LEAD_US >= consumePeriodUs32.load(std::memory_order_relaxed);
@@ -2109,7 +2112,7 @@ EinkBoyActivity::DrawStatus EinkBoyActivity::drawGameFrame(const bool forceRedra
   if (frameIndex <= 1) {
     source = frameBuffers[frameIndex];
     renderFrame.store(frameIndex, std::memory_order_release);
-    if (useWalnutCgb) noteFrameConsumed();
+    noteFrameConsumed();
   } else if (forceRedraw && lastDrawnSourceValid && lastDrawnSource) {
     source = lastDrawnSource;
   } else {
