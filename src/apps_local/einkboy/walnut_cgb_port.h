@@ -44,6 +44,9 @@ int walnut_cgb_has_fatal_error(const WalnutCgbContext *context);
 
 void walnut_cgb_set_joypad(WalnutCgbContext *context, uint8_t active_low_joypad);
 void walnut_cgb_set_rtc(WalnutCgbContext *context, const struct tm *time_info);
+void walnut_cgb_get_rtc(const WalnutCgbContext *context, uint8_t real5[5], uint8_t latched5[5]);
+void walnut_cgb_set_rtc_raw(WalnutCgbContext *context, const uint8_t real5[5], const uint8_t latched5[5]);
+void walnut_cgb_clear_rtc_counter(WalnutCgbContext *context);
 void walnut_cgb_get_rom_name(WalnutCgbContext *context, char *title);
 
 #ifdef __cplusplus

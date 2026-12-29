@@ -74,12 +74,29 @@ size_t serializeSettings(const Settings& settings, uint8_t* out, size_t outSize)
 bool deserializeSettings(const uint8_t* data, size_t size, Settings& out);
 
 // Cartridge & ROM metadata helpers.
+constexpr size_t kRtcFooterBytes = 48;
+constexpr size_t kRtcLegacyFooterBytes = 44;
+constexpr size_t kSaveStateRtcBytes = 16;
+
+struct RtcState {
+  int64_t lastWallEpoch = 0;
+  uint32_t subsecUs = 0;
+  bool hasWallAnchor = false;
+};
+
 size_t romBankCountFromCode(uint8_t code);
 bool isBatteryBackedCartType(uint8_t cartType);
+bool isRtcCartType(uint8_t cartType);
 bool hasGbcExtension(std::string_view path);
 bool hasSupportedRomExtension(std::string_view name);
 bool isCgbRom(std::string_view path, uint8_t header143);
 bool shouldSkipScanDirectory(const char* name);
+
+void advanceRtcRegisters(uint8_t real5[5], uint64_t seconds);
+bool catchUpRtc(RtcState& state, uint8_t real5[5], bool hasWallClock, int64_t nowEpoch, uint32_t frameUs = 16743);
+void encodeRtcFooter(const uint8_t real5[5], const uint8_t latched5[5], int64_t wallEpoch, uint8_t out48[48]);
+bool decodeRtcFooter(const uint8_t* data, size_t len, uint8_t real5[5], uint8_t latched5[5], int64_t& wallEpochOut);
+bool isAcceptedSaveSize(size_t cartRamSize, bool hasRtc, size_t fileSize);
 
 void formatTitleFromPath(std::string_view path, char* out, size_t outSize);
 bool buildSavePaths(std::string_view romPath, char* saveOut, size_t saveSize, char* tmpOut, size_t tmpSize,

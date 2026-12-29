@@ -253,6 +253,145 @@ bool isBatteryBackedCartType(const uint8_t cartType) {
   }
 }
 
+bool isRtcCartType(const uint8_t cartType) { return cartType == 0x0F || cartType == 0x10; }
+
+namespace {
+
+constexpr uint8_t kRtcRegMask[5] = {0x3FU, 0x3FU, 0x1FU, 0xFFU, 0xC1U};
+
+void writeLe32(uint8_t* out, const uint32_t value) {
+  out[0] = static_cast<uint8_t>(value & 0xFFU);
+  out[1] = static_cast<uint8_t>((value >> 8) & 0xFFU);
+  out[2] = static_cast<uint8_t>((value >> 16) & 0xFFU);
+  out[3] = static_cast<uint8_t>((value >> 24) & 0xFFU);
+}
+
+void writeLe64(uint8_t* out, const uint64_t value) {
+  writeLe32(out, static_cast<uint32_t>(value & 0xFFFFFFFFULL));
+  writeLe32(out + 4, static_cast<uint32_t>((value >> 32) & 0xFFFFFFFFULL));
+}
+
+uint32_t readLe32(const uint8_t* in) {
+  return static_cast<uint32_t>(in[0]) | (static_cast<uint32_t>(in[1]) << 8) | (static_cast<uint32_t>(in[2]) << 16) |
+         (static_cast<uint32_t>(in[3]) << 24);
+}
+
+uint64_t readLe64(const uint8_t* in) {
+  return static_cast<uint64_t>(readLe32(in)) | (static_cast<uint64_t>(readLe32(in + 4)) << 32);
+}
+
+}  // namespace
+
+void advanceRtcRegisters(uint8_t real5[5], const uint64_t seconds) {
+  if (!real5 || seconds == 0) return;
+  if ((real5[4] & 0x40U) != 0) return;
+
+  uint32_t sec = real5[0] & 0x3FU;
+  uint32_t min = real5[1] & 0x3FU;
+  uint32_t hour = real5[2] & 0x1FU;
+  uint32_t days = static_cast<uint32_t>(real5[3]) | (static_cast<uint32_t>(real5[4] & 0x01U) << 8);
+  uint8_t highFlags = static_cast<uint8_t>(real5[4] & 0xC0U);
+
+  uint64_t rem = seconds;
+
+  // Step through out-of-range hardware register values (63->0 sec/min, 31->0 hour) before folding.
+  while (rem > 0 && sec >= 60U) {
+    sec = (sec + 1U) & 0x3FU;
+    --rem;
+    if (sec == 0U && rem == 0) break;
+  }
+  if (rem > 0) {
+    const uint64_t totalSec = rem + sec;
+    sec = static_cast<uint32_t>(totalSec % 60ULL);
+    uint64_t carryMin = totalSec / 60ULL;
+    while (carryMin > 0 && min >= 60U) {
+      min = (min + 1U) & 0x3FU;
+      --carryMin;
+    }
+    const uint64_t totalMin = carryMin + min;
+    min = static_cast<uint32_t>(totalMin % 60ULL);
+    uint64_t carryHour = totalMin / 60ULL;
+    while (carryHour > 0 && hour >= 24U) {
+      hour = (hour + 1U) & 0x1FU;
+      --carryHour;
+    }
+    const uint64_t totalHour = carryHour + hour;
+    hour = static_cast<uint32_t>(totalHour % 24ULL);
+    const uint64_t totalDays = (totalHour / 24ULL) + days;
+    if (totalDays >= 512ULL) highFlags |= 0x80U;
+    days = static_cast<uint32_t>(totalDays & 0x1FFULL);
+  }
+
+  real5[0] = static_cast<uint8_t>(sec);
+  real5[1] = static_cast<uint8_t>(min);
+  real5[2] = static_cast<uint8_t>(hour);
+  real5[3] = static_cast<uint8_t>(days & 0xFFU);
+  real5[4] = static_cast<uint8_t>(highFlags | ((days >> 8) & 0x01U));
+}
+
+bool catchUpRtc(RtcState& state, uint8_t real5[5], const bool hasWallClock, const int64_t nowEpoch,
+                const uint32_t frameUs) {
+  if (!real5) return false;
+  if (hasWallClock) {
+    if (!state.hasWallAnchor) {
+      state.lastWallEpoch = nowEpoch;
+      state.hasWallAnchor = true;
+      return false;
+    }
+    if (nowEpoch <= state.lastWallEpoch) {
+      state.lastWallEpoch = nowEpoch;
+      return false;
+    }
+    const uint64_t delta = static_cast<uint64_t>(nowEpoch - state.lastWallEpoch);
+    state.lastWallEpoch = nowEpoch;
+    if ((real5[4] & 0x40U) != 0) return false;
+    advanceRtcRegisters(real5, delta);
+    return true;
+  }
+
+  if ((real5[4] & 0x40U) != 0) return false;
+  state.subsecUs += frameUs;
+  uint64_t secs = 0;
+  while (state.subsecUs >= 1000000U) {
+    state.subsecUs -= 1000000U;
+    ++secs;
+  }
+  if (secs == 0) return false;
+  advanceRtcRegisters(real5, secs);
+  return true;
+}
+
+void encodeRtcFooter(const uint8_t real5[5], const uint8_t latched5[5], const int64_t wallEpoch, uint8_t out48[48]) {
+  if (!out48) return;
+  for (size_t i = 0; i < 5; ++i) {
+    writeLe32(out48 + i * 4, real5 ? (real5[i] & kRtcRegMask[i]) : 0U);
+    writeLe32(out48 + 20 + i * 4, latched5 ? (latched5[i] & kRtcRegMask[i]) : 0U);
+  }
+  writeLe64(out48 + 40, static_cast<uint64_t>(wallEpoch));
+}
+
+bool decodeRtcFooter(const uint8_t* data, const size_t len, uint8_t real5[5], uint8_t latched5[5],
+                     int64_t& wallEpochOut) {
+  if (!data || !real5 || !latched5) return false;
+  if (len != kRtcFooterBytes && len != kRtcLegacyFooterBytes) return false;
+  for (size_t i = 0; i < 5; ++i) {
+    real5[i] = static_cast<uint8_t>(readLe32(data + i * 4) & kRtcRegMask[i]);
+    latched5[i] = static_cast<uint8_t>(readLe32(data + 20 + i * 4) & kRtcRegMask[i]);
+  }
+  if (len == kRtcFooterBytes) {
+    wallEpochOut = static_cast<int64_t>(readLe64(data + 40));
+  } else {
+    wallEpochOut = static_cast<int64_t>(readLe32(data + 40));
+  }
+  return true;
+}
+
+bool isAcceptedSaveSize(const size_t cartRamSize, const bool hasRtc, const size_t fileSize) {
+  if (!hasRtc) return cartRamSize > 0 && fileSize == cartRamSize;
+  return fileSize == cartRamSize + kRtcFooterBytes || fileSize == cartRamSize + kRtcLegacyFooterBytes ||
+         (cartRamSize > 0 && fileSize == cartRamSize);
+}
+
 bool hasGbcExtension(const std::string_view path) { return endsWithIgnoreCase(path, ".gbc"); }
 
 bool hasSupportedRomExtension(const std::string_view name) {

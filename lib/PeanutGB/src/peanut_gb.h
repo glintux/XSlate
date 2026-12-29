@@ -816,7 +816,7 @@ uint8_t __gb_read(struct gb_s *gb, uint16_t addr)
 	case 0xB:
 		if(gb->mbc == 3 && gb->cart_ram_bank >= 0x08)
 		{
-			return gb->rtc_latched.bytes[gb->cart_ram_bank - 0x08];
+			return gb->cart_ram_bank <= 0x0C ? gb->rtc_latched.bytes[gb->cart_ram_bank - 0x08] : 0xFF;
 		}
 		else if(gb->cart_ram && gb->enable_cart_ram)
 		{
@@ -832,6 +832,8 @@ uint8_t __gb_read(struct gb_s *gb, uint16_t addr)
 				return gb->gb_cart_ram_read(gb, addr - CART_RAM_ADDR +
 							    (gb->cart_ram_bank * CRAM_BANK_SIZE));
 			}
+			else if(!gb->num_ram_banks)
+				return 0xFF;
 			else
 				return gb->gb_cart_ram_read(gb, addr - CART_RAM_ADDR);
 		}
@@ -999,13 +1001,16 @@ void __gb_write(struct gb_s *gb, uint_fast16_t addr, uint8_t val)
 	case 0xB:
 		if(gb->mbc == 3 && gb->cart_ram_bank >= 0x08)
 		{
-			const uint8_t rtc_reg_mask[5] = {
-				0x3F, 0x3F, 0x1F, 0xFF, 0xC1
-			};
-			uint8_t reg = gb->cart_ram_bank - 0x08;
-			//if(reg == 0) gb->counter.rtc_count = 0;
+			if(gb->cart_ram_bank <= 0x0C)
+			{
+				const uint8_t rtc_reg_mask[5] = {
+					0x3F, 0x3F, 0x1F, 0xFF, 0xC1
+				};
+				uint8_t reg = gb->cart_ram_bank - 0x08;
+				//if(reg == 0) gb->counter.rtc_count = 0;
 
-			gb->rtc_real.bytes[reg] = val & rtc_reg_mask[reg];
+				gb->rtc_real.bytes[reg] = val & rtc_reg_mask[reg];
+			}
 		}
 		/* Do not write to RAM if unavailable or disabled. */
 		else if(gb->cart_ram && gb->enable_cart_ram)

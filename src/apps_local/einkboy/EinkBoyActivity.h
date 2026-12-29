@@ -188,6 +188,9 @@ class EinkBoyActivity final : public Activity {
   bool rotateRequested = false;
   bool pauseRequested = false;
   bool saveDirty = false;
+  bool romHasRtc = false;
+  einkboy::RtcState rtcState{};
+  uint8_t lastObservedRtcReal[5] = {};
   uint64_t nextFrameUs = 0;
   uint64_t nextDisplayUs = 0;
   uint64_t nextAutosaveUs = 0;
@@ -262,8 +265,10 @@ class EinkBoyActivity final : public Activity {
 
   bool loadRom();
   bool initEmulator();
-  bool loadSave();
+  bool loadSave(bool* loadedRtcFooter = nullptr);
   bool saveCartRam();
+  bool readWallEpoch(int64_t& epochOut) const;
+  void syncRtcBeforeSave();
   void cleanup();
 
   void runEmulation(uint64_t nowUs);

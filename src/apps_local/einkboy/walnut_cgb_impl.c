@@ -289,6 +289,28 @@ void walnut_cgb_set_rtc(WalnutCgbContext *context, const struct tm *time_info) {
   if (context && time_info) walnut_core_set_rtc(&context->gb, time_info);
 }
 
+void walnut_cgb_get_rtc(const WalnutCgbContext *context, uint8_t real5[5], uint8_t latched5[5]) {
+  if (!context) return;
+  if (real5) memcpy(real5, context->gb.rtc_real.bytes, 5U);
+  if (latched5) memcpy(latched5, context->gb.rtc_latched.bytes, 5U);
+}
+
+void walnut_cgb_set_rtc_raw(WalnutCgbContext *context, const uint8_t real5[5], const uint8_t latched5[5]) {
+  static const uint8_t kRtcMask[5] = {0x3FU, 0x3FU, 0x1FU, 0xFFU, 0xC1U};
+  size_t i;
+  if (!context) return;
+  if (real5) {
+    for (i = 0; i < 5U; ++i) context->gb.rtc_real.bytes[i] = real5[i] & kRtcMask[i];
+  }
+  if (latched5) {
+    for (i = 0; i < 5U; ++i) context->gb.rtc_latched.bytes[i] = latched5[i] & kRtcMask[i];
+  }
+}
+
+void walnut_cgb_clear_rtc_counter(WalnutCgbContext *context) {
+  if (context) context->gb.counter.rtc_count = 0;
+}
+
 void walnut_cgb_get_rom_name(WalnutCgbContext *context, char *title) {
   if (context && title) walnut_core_get_rom_name(&context->gb, title);
 }

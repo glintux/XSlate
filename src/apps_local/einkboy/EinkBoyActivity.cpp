@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
+#include <HalClock.h>
 #include <HalDisplay.h>
 #include <HalPowerManager.h>
 #include <HalStorage.h>
@@ -404,7 +405,7 @@ void EinkBoyActivity::render(RenderLock&&) {
 #if defined(BOARD_HAS_PSRAM) || defined(SIMULATOR)
       model.title = gameTitle[0] ? gameTitle : "EINKBOY";
       model.portrait = portrait;
-      model.saveStatus = (cartRamSize > 0) ? (saveDirty ? "UNSAVED" : "SAVED") : "NO SAVE";
+      model.saveStatus = (cartRamSize > 0 || romHasRtc) ? (saveDirty ? "UNSAVED" : "SAVED") : "NO SAVE";
 #else
       model.title = "EINKBOY";
 #endif
@@ -954,27 +955,50 @@ bool EinkBoyActivity::launchRom(const size_t gameIdx) {
   }
 
   useWalnutCgb = einkboy::isCgbRom(romPath, rom[0x143]);
+  romHasRtc = einkboy::isRtcCartType(rom[0x147]);
+  rtcState = einkboy::RtcState{};
+  std::memset(lastObservedRtcReal, 0, sizeof(lastObservedRtcReal));
   loadSettingsProfile(useWalnutCgb);
   portrait = (settings.layout == 0);
 
-  if (!initEmulator() || !loadSave()) {
+  bool loadedRtcFooter = false;
+  if (!initEmulator() || !loadSave(&loadedRtcFooter)) {
     cleanup();
     return false;
   }
 
-  time_t rawTime = 0;
-  std::time(&rawTime);
-  struct tm timeInfo{};
+  if (!loadedRtcFooter) {
+    time_t rawTime = 0;
+    std::time(&rawTime);
+    struct tm timeInfo{};
 #ifdef _WIN32
-  localtime_s(&timeInfo, &rawTime);
+    localtime_s(&timeInfo, &rawTime);
 #else
-  localtime_r(&rawTime, &timeInfo);
+    localtime_r(&rawTime, &timeInfo);
 #endif
+    if (useWalnutCgb) {
+      walnut_cgb_set_rtc(cgb, &timeInfo);
+    } else {
+      gb_set_rtc(gb, &timeInfo);
+    }
+    if (romHasRtc) {
+      int64_t nowEpoch = 0;
+      if (readWallEpoch(nowEpoch)) {
+        rtcState.lastWallEpoch = nowEpoch;
+        rtcState.hasWallAnchor = true;
+      }
+      if (useWalnutCgb) {
+        walnut_cgb_get_rtc(cgb, lastObservedRtcReal, nullptr);
+        walnut_cgb_clear_rtc_counter(cgb);
+      } else {
+        std::memcpy(lastObservedRtcReal, gb->rtc_real.bytes, 5);
+        gb->counter.rtc_count = 0;
+      }
+    }
+  }
   if (useWalnutCgb) {
-    walnut_cgb_set_rtc(cgb, &timeInfo);
     walnut_cgb_get_rom_name(cgb, gameTitle);
   } else {
-    gb_set_rtc(gb, &timeInfo);
     gb_get_rom_name(gb, gameTitle);
   }
   gameTitle[16] = '\0';
@@ -1772,31 +1796,130 @@ bool EinkBoyActivity::initEmulator() {
   return true;
 }
 
-bool EinkBoyActivity::loadSave() {
-  if (cartRamSize == 0 || !cartRam || (!useWalnutCgb && !einkboy::isBatteryBackedCartType(rom[0x147]))) {
+bool EinkBoyActivity::readWallEpoch(int64_t& epochOut) const {
+  const time_t sysNow = std::time(nullptr);
+  if (sysNow > 1600000000) {
+    epochOut = static_cast<int64_t>(sysNow);
     return true;
   }
-  std::memset(cartRam, 0, cartRamSize);
+#ifndef SIMULATOR
+  struct tm t{};
+  if (halClock.localTime(t)) {
+    const time_t e = std::mktime(&t);
+    if (e > 1600000000) {
+      epochOut = static_cast<int64_t>(e);
+      return true;
+    }
+  }
+#endif
+  return false;
+}
+
+void EinkBoyActivity::syncRtcBeforeSave() {
+  if (!romHasRtc || (!cgb && !gb)) return;
+  uint8_t real5[5] = {};
+  if (useWalnutCgb) {
+    walnut_cgb_get_rtc(cgb, real5, nullptr);
+  } else {
+    std::memcpy(real5, gb->rtc_real.bytes, 5);
+  }
+  int64_t nowEpoch = 0;
+  const bool hasWall = readWallEpoch(nowEpoch);
+  if (einkboy::catchUpRtc(rtcState, real5, hasWall, nowEpoch, 0)) {
+    if (useWalnutCgb) {
+      walnut_cgb_set_rtc_raw(cgb, real5, nullptr);
+    } else {
+      std::memcpy(gb->rtc_real.bytes, real5, 5);
+    }
+  }
+  std::memcpy(lastObservedRtcReal, real5, 5);
+}
+
+bool EinkBoyActivity::loadSave(bool* loadedRtcFooter) {
+  if (loadedRtcFooter) *loadedRtcFooter = false;
+  if (((cartRamSize == 0 || !cartRam) && !romHasRtc) ||
+      (!useWalnutCgb && !einkboy::isBatteryBackedCartType(rom[0x147]))) {
+    return true;
+  }
+  if (cartRamSize > 0 && cartRam) std::memset(cartRam, 0, cartRamSize);
   HalFile file;
   if (!Storage.openFileForRead(TAG, savePath, file)) return true;
 
+  const uint64_t fileSize64 = file.fileSize64();
+  const size_t fileSize = static_cast<size_t>(fileSize64);
+  if (!einkboy::isAcceptedSaveSize(cartRamSize, romHasRtc, fileSize)) {
+    LOG_ERR(TAG, "Ignoring save with unexpected size %u (ram=%u rtc=%d)", static_cast<unsigned>(fileSize),
+            static_cast<unsigned>(cartRamSize), romHasRtc ? 1 : 0);
+    return true;
+  }
+
   size_t offset = 0;
-  while (offset < cartRamSize) {
+  while (cartRam && offset < cartRamSize) {
     const size_t want = cartRamSize - offset;
     const int got = file.read(cartRam + offset, want);
     if (got <= 0) break;
     offset += static_cast<size_t>(got);
   }
-  LOG_INF(TAG, "Loaded save: %u/%u bytes", static_cast<unsigned>(offset), static_cast<unsigned>(cartRamSize));
+
+  if (romHasRtc && fileSize > cartRamSize) {
+    const size_t footerLen = fileSize - cartRamSize;
+    uint8_t footer[einkboy::kRtcFooterBytes] = {};
+    size_t gotFooter = 0;
+    while (gotFooter < footerLen) {
+      const int got = file.read(footer + gotFooter, footerLen - gotFooter);
+      if (got <= 0) break;
+      gotFooter += static_cast<size_t>(got);
+    }
+    uint8_t real5[5] = {};
+    uint8_t latched5[5] = {};
+    int64_t savedEpoch = 0;
+    if (gotFooter == footerLen && einkboy::decodeRtcFooter(footer, footerLen, real5, latched5, savedEpoch)) {
+      rtcState.lastWallEpoch = savedEpoch;
+      rtcState.subsecUs = 0;
+      rtcState.hasWallAnchor = (savedEpoch > 0);
+      int64_t nowEpoch = 0;
+      if (readWallEpoch(nowEpoch)) {
+        (void)einkboy::catchUpRtc(rtcState, real5, true, nowEpoch, 0);
+      }
+      if (useWalnutCgb) {
+        walnut_cgb_set_rtc_raw(cgb, real5, latched5);
+        walnut_cgb_clear_rtc_counter(cgb);
+      } else {
+        std::memcpy(gb->rtc_real.bytes, real5, 5);
+        std::memcpy(gb->rtc_latched.bytes, latched5, 5);
+        gb->counter.rtc_count = 0;
+      }
+      std::memcpy(lastObservedRtcReal, real5, 5);
+      if (loadedRtcFooter) *loadedRtcFooter = true;
+    }
+  }
+
+  LOG_INF(TAG, "Loaded save: %u/%u bytes (file=%u)", static_cast<unsigned>(offset),
+          static_cast<unsigned>(cartRamSize), static_cast<unsigned>(fileSize));
   return true;
 }
 
 bool EinkBoyActivity::saveCartRam() {
-  if ((!saveDirty && !useWalnutCgb) || cartRamSize == 0 || !cartRam || !rom ||
+  if ((!saveDirty && !useWalnutCgb) || ((cartRamSize == 0 || !cartRam) && !romHasRtc) || !rom ||
       (!useWalnutCgb && !einkboy::isBatteryBackedCartType(rom[0x147]))) {
     return true;
   }
 
+  syncRtcBeforeSave();
+  uint8_t footer[einkboy::kRtcFooterBytes] = {};
+  if (romHasRtc) {
+    uint8_t real5[5] = {};
+    uint8_t latched5[5] = {};
+    if (useWalnutCgb) {
+      walnut_cgb_get_rtc(cgb, real5, latched5);
+    } else {
+      std::memcpy(real5, gb->rtc_real.bytes, 5);
+      std::memcpy(latched5, gb->rtc_latched.bytes, 5);
+    }
+    einkboy::encodeRtcFooter(real5, latched5, rtcState.hasWallAnchor ? rtcState.lastWallEpoch : 0, footer);
+  }
+
+  const size_t expectedBytes = cartRamSize + (romHasRtc ? einkboy::kRtcFooterBytes : 0U);
   bool synced = false;
   {
     HalFile file;
@@ -1804,9 +1927,11 @@ bool EinkBoyActivity::saveCartRam() {
       LOG_ERR(TAG, "Unable to open save temp file: %s", tempSavePath);
       return false;
     }
-    const size_t written = file.write(cartRam, cartRamSize);
+    size_t written = 0;
+    if (cartRamSize > 0 && cartRam) written += file.write(cartRam, cartRamSize);
+    if (romHasRtc && written == cartRamSize) written += file.write(footer, einkboy::kRtcFooterBytes);
     file.flush();
-    synced = (written == cartRamSize);
+    synced = (written == expectedBytes);
   }
   if (!synced) {
     Storage.remove(tempSavePath);
@@ -1876,6 +2001,9 @@ void EinkBoyActivity::cleanup() {
   activeTouch = TouchControl::None;
   multiTouchActive = false;
   saveDirty = false;
+  romHasRtc = false;
+  rtcState = einkboy::RtcState{};
+  std::memset(lastObservedRtcReal, 0, sizeof(lastObservedRtcReal));
   gameTitle[0] = '\0';
 }
 
@@ -1890,6 +2018,32 @@ void EinkBoyActivity::runEmulation(const uint64_t nowUs) {
       const uint8_t pending = readyFrame.load(std::memory_order_acquire);
       const uint8_t rendering = renderFrame.load(std::memory_order_acquire);
       if (writeFrame == pending || writeFrame == rendering) break;
+    }
+
+    if (romHasRtc) {
+      uint8_t real5[5] = {};
+      if (useWalnutCgb) {
+        walnut_cgb_get_rtc(cgb, real5, nullptr);
+      } else {
+        std::memcpy(real5, gb->rtc_real.bytes, 5);
+      }
+      if (std::memcmp(real5, lastObservedRtcReal, 5) != 0) saveDirty = true;
+      int64_t nowEpoch = 0;
+      const bool hasWall = readWallEpoch(nowEpoch);
+      if (einkboy::catchUpRtc(rtcState, real5, hasWall, nowEpoch, static_cast<uint32_t>(EMULATION_FRAME_PERIOD_US))) {
+        if (useWalnutCgb) {
+          walnut_cgb_set_rtc_raw(cgb, real5, nullptr);
+        } else {
+          std::memcpy(gb->rtc_real.bytes, real5, 5);
+        }
+        saveDirty = true;
+      }
+      std::memcpy(lastObservedRtcReal, real5, 5);
+      if (useWalnutCgb) {
+        walnut_cgb_clear_rtc_counter(cgb);
+      } else {
+        gb->counter.rtc_count = 0;
+      }
     }
 
     if (useWalnutCgb) {
