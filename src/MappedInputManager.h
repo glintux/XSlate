@@ -116,7 +116,7 @@ class MappedInputManager {
   bool wasLongPressed(Button button, unsigned long thresholdMs) const;
   bool consumeSuppressedRelease() const;
   bool isPressed(Button button) const;
-  bool hasTouch() const;
+  bool hasTouch() const { return gpio.hasTouch(); }
   bool supportsMultiTouch() const;
   bool getTwoFingerTouch(int& x1, int& y1, int& x2, int& y2) const;
   bool getOneFingerTouch(int& x, int& y) const;

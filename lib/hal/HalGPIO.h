@@ -97,7 +97,14 @@ class HalGPIO {
   // True once since the last call if the touch controller signalled a report
   // (GT911 INT edge). Lets an idle wait end on a touch as it does on a button.
   bool consumeTouchEdge();
-  bool hasTouch() const;
+  // Constant false without FREEINK_CAP_TOUCH, so the compiler drops callers' touch branches.
+  bool hasTouch() const {
+#if FREEINK_CAP_TOUCH
+    return inputMgr.hasTouch();
+#else
+    return false;
+#endif
+  }
 
   // HAL-owned, normalized multi-touch representation (mirrors SDK capacity).
   struct TouchContact {

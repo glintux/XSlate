@@ -332,8 +332,6 @@ unsigned long HalGPIO::getPowerButtonHeldTime() const {
   return inputMgr.getPowerButtonHeldTime();
 }
 
-bool HalGPIO::hasTouch() const { return inputMgr.hasTouch(); }
-
 bool HalGPIO::supportsMultiTouch() const { return inputMgr.supportsMultiTouch(); }
 
 HalGPIO::TouchSnapshot HalGPIO::getTouchSnapshot() const {

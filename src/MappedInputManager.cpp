@@ -270,8 +270,6 @@ constexpr unsigned long TOUCH_DOWN_SELECT_DELAY_MS = 90;
 constexpr unsigned long TOUCH_HELD_OVERRIDE_WINDOW_MS = 250;
 }  // namespace
 
-bool MappedInputManager::hasTouch() const { return gpio.hasTouch(); }
-
 bool MappedInputManager::supportsMultiTouch() const { return gpio.hasTouch() && gpio.supportsMultiTouch(); }
 
 bool MappedInputManager::getTwoFingerTouch(int& x1, int& y1, int& x2, int& y2) const {
