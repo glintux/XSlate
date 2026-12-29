@@ -5,11 +5,13 @@
 #include <memory>
 #include <string>
 
+#include "ProgressFallbackGuard.h"
 #include "ReaderActivity.h"
 
 class XtcReaderActivity final : public ReaderActivity {
   std::shared_ptr<Xtc> xtc;
   uint32_t currentPage = 0;
+  mutable ProgressFallbackGuard progressFallbackGuard;
 
   enum class StatusBarOverlayPosition { Bottom, Top };
   struct StatusBarInfo {

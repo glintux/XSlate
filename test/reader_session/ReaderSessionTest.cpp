@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "ProgressFallbackGuard.h"
 #include "ReaderSession.h"
 
 namespace {
@@ -117,6 +118,22 @@ TEST(ReaderSession, MonotonicElapsedHandlesMillisWrap) {
   turnAndRender(session, true, true, 4000u, 105, 1100);
 
   EXPECT_EQ(session.durationSeconds(), 5u);
+}
+
+TEST(ProgressFallbackGuard, PreservesUnreadableFallbackUntilPositionChanges) {
+  ProgressFallbackGuard guard;
+  constexpr uint32_t kStart = 3u << 16;
+  EXPECT_FALSE(guard.hasUnreadableProgress());
+  EXPECT_FALSE(guard.preservesFallback(kStart));
+
+  guard.protectFallback(kStart);
+  EXPECT_TRUE(guard.hasUnreadableProgress());
+  EXPECT_TRUE(guard.preservesFallback(kStart));
+  EXPECT_FALSE(guard.preservesFallback(kStart + 1));
+
+  guard.clear();
+  EXPECT_FALSE(guard.hasUnreadableProgress());
+  EXPECT_FALSE(guard.preservesFallback(kStart));
 }
 
 }  // namespace

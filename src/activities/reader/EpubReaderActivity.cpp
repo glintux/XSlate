@@ -339,6 +339,13 @@ bool EpubReaderActivity::loadBook() {
       LOG_DBG("ERS", "Opened for first time, navigating to text reference at index %d", textSpineIndex);
     }
   }
+  if (!progressLoaded) {
+    const std::string progressPath = epub->getCachePath() + "/progress.bin";
+    if (Storage.exists(progressPath.c_str()) || Storage.exists((progressPath + ".bak").c_str())) {
+      progressFallbackGuard.protectFallback(static_cast<uint32_t>(currentSpineIndex) << 16);
+      LOG_ERR("ERS", "Existing saved position unreadable; preserving until the reader moves");
+    }
+  }
 
   loadLinkStack();
   loadCachedBookmarks();
@@ -1389,6 +1396,7 @@ void EpubReaderActivity::applyProgressChange(const ProgressChangeResult& sync) {
   } else if (!section) {
     nextPageNumber = targetPage;
   }
+  progressFallbackGuard.clear();
   requestUpdate();
 }
 
@@ -1703,7 +1711,9 @@ bool EpubReaderActivity::launchKOReaderSync() {
   std::string localChapterName = (tocIdx >= 0) ? epub->getTocItem(tocIdx).title : "";
   const std::string savedEpubPath = epub->getPath();
 
-  if (!saveProgress(currentSpineIndex, currentPage, totalPages)) {
+  if (progressFallbackGuard.preservesFallback((static_cast<uint32_t>(currentSpineIndex) << 16) |
+                                              static_cast<uint16_t>(currentPage)) ||
+      !saveProgress(currentSpineIndex, currentPage, totalPages)) {
     LOG_ERR("KOSync", "Aborting sync because current progress could not be saved");
     pendingSyncSaveError = true;
     requestUpdate();
@@ -2452,13 +2462,18 @@ void EpubReaderActivity::clearDeferredReposition() {
 }
 
 bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageCount) {
+  if (!epub) return false;
+  const uint32_t key = (static_cast<uint32_t>(spineIndex) << 16) | static_cast<uint16_t>(currentPage);
+  if (progressFallbackGuard.preservesFallback(key)) return true;
   std::optional<uint32_t> offset;
   if (section && spineIndex == currentSpineIndex && currentPage >= 0 && currentPage < section->pageCount) {
     offset = (currentPage == section->currentPage && currentPageVisibleOffset.has_value())
                  ? currentPageVisibleOffset
                  : section->getVisibleTextOffsetForPage(static_cast<uint16_t>(currentPage));
   }
-  return EpubReaderUtils::saveProgress(*epub, spineIndex, currentPage, pageCount, offset);
+  const bool saved = EpubReaderUtils::saveProgress(*epub, spineIndex, currentPage, pageCount, offset);
+  if (saved) progressFallbackGuard.clear();
+  return saved;
 }
 
 void EpubReaderActivity::rememberCurrentContentOffset() {

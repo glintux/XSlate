@@ -331,6 +331,7 @@ void XtcReaderActivity::onReturnFromEndOfBook() {
 
 void XtcReaderActivity::saveProgress() const {
   if (!xtc) return;
+  if (progressFallbackGuard.preservesFallback(currentPage)) return;
   uint8_t data[4];
   data[0] = currentPage & 0xFF;
   data[1] = (currentPage >> 8) & 0xFF;
@@ -338,21 +339,31 @@ void XtcReaderActivity::saveProgress() const {
   data[3] = (currentPage >> 24) & 0xFF;
   if (!ProgressFile::writeAtomic(xtc->getCachePath(), data, sizeof(data))) {
     LOG_ERR("XTC", "Failed to save progress: page %lu", currentPage);
+    return;
   }
+  progressFallbackGuard.clear();
 }
 
 void XtcReaderActivity::loadProgress() {
   if (!xtc) return;
+  const std::string path = xtc->getCachePath() + "/progress.bin";
+  const bool existing = Storage.exists(path.c_str()) || Storage.exists((path + ".bak").c_str());
+  bool loaded = false;
   HalFile f;
-  if (Storage.openFileForRead("XTC", xtc->getCachePath() + "/progress.bin", f)) {
+  if (Storage.openFileForRead("XTC", path, f)) {
     uint8_t data[4];
     if (f.read(data, 4) == 4) {
+      loaded = true;
       currentPage = data[0] | (data[1] << 8) | (data[2] << 16) | (data[3] << 24);
       if (currentPage >= xtc->getPageCount() && xtc->getPageCount() > 0) {
         currentPage = xtc->getPageCount() - 1;
       }
       LOG_DBG("XTC", "Loaded progress: page %lu/%lu", currentPage + 1, xtc->getPageCount());
     }
+  }
+  if (existing && !loaded) {
+    progressFallbackGuard.protectFallback(0);
+    LOG_ERR("XTC", "Existing saved page unreadable; preserving until the reader moves");
   }
 }
 
