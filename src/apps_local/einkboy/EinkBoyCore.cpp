@@ -449,6 +449,106 @@ bool parseLibraryLine(std::string_view line, bool& isFavorite, std::string_view&
   return !pathOut.empty();
 }
 
+uint32_t crc32(const uint8_t* data, const size_t len) {
+  uint32_t crc = 0xFFFFFFFFU;
+  if (!data) return 0U;
+  for (size_t i = 0; i < len; ++i) {
+    crc ^= data[i];
+    for (int bit = 0; bit < 8; ++bit) {
+      crc = (crc & 1U) ? ((crc >> 1) ^ 0xEDB88320U) : (crc >> 1);
+    }
+  }
+  return ~crc;
+}
+
+uint32_t computeRomFingerprint(const uint8_t* rom, const size_t romSize) {
+  if (!rom || romSize < kRomHeaderSize) return 0U;
+  uint8_t buf[0x50 + 4] = {};
+  std::memcpy(buf, rom + 0x100, 0x50);
+  writeLe32(buf + 0x50, static_cast<uint32_t>(romSize));
+  return crc32(buf, sizeof(buf));
+}
+
+size_t serializeSaveStateHeader(const SaveStateHeader& h, uint8_t* out, const size_t outSize) {
+  if (!out || outSize < kSaveStateHeaderBytes) return 0U;
+  out[0] = 'E';
+  out[1] = 'K';
+  out[2] = 'S';
+  out[3] = 'T';
+  writeLe32(out + 4, h.version);
+  writeLe32(out + 8, h.coreKind);
+  writeLe32(out + 12, h.romFingerprint);
+  writeLe32(out + 16, h.romSize);
+  writeLe32(out + 20, h.coreStateBytes);
+  writeLe32(out + 24, h.cartRamBytes);
+  writeLe32(out + 28, h.rtcStateBytes);
+  writeLe32(out + 32, h.payloadCrc32);
+  writeLe32(out + 36, h.flags);
+  return kSaveStateHeaderBytes;
+}
+
+bool deserializeSaveStateHeader(const uint8_t* data, const size_t size, SaveStateHeader& out) {
+  if (!data || size < kSaveStateHeaderBytes) return false;
+  if (data[0] != 'E' || data[1] != 'K' || data[2] != 'S' || data[3] != 'T') return false;
+  out.version = readLe32(data + 4);
+  out.coreKind = readLe32(data + 8);
+  out.romFingerprint = readLe32(data + 12);
+  out.romSize = readLe32(data + 16);
+  out.coreStateBytes = readLe32(data + 20);
+  out.cartRamBytes = readLe32(data + 24);
+  out.rtcStateBytes = readLe32(data + 28);
+  out.payloadCrc32 = readLe32(data + 32);
+  out.flags = readLe32(data + 36);
+  return true;
+}
+
+void encodeSaveStateRtc(const RtcState& state, uint8_t out16[16]) {
+  if (!out16) return;
+  std::memset(out16, 0, kSaveStateRtcBytes);
+  writeLe64(out16, static_cast<uint64_t>(state.lastWallEpoch));
+  writeLe32(out16 + 8, state.subsecUs);
+  out16[12] = state.hasWallAnchor ? 1U : 0U;
+}
+
+void decodeSaveStateRtc(const uint8_t in16[16], RtcState& out) {
+  if (!in16) return;
+  out.lastWallEpoch = static_cast<int64_t>(readLe64(in16));
+  out.subsecUs = readLe32(in16 + 8);
+  out.hasWallAnchor = (in16[12] != 0U);
+}
+
+bool buildSlotPaths(const std::string_view romPath, const int slot, char* slotOut, const size_t slotSize, char* tmpOut,
+                    const size_t tmpSize) {
+  if (romPath.empty() || slot < 1 || slot > kSaveSlotCount || !slotOut || !tmpOut) return false;
+  const size_t slash = romPath.find_last_of('/');
+  const size_t dot = romPath.find_last_of('.');
+  const size_t stemEnd =
+      (dot != std::string_view::npos && (slash == std::string_view::npos || dot > slash)) ? dot : romPath.size();
+  if (stemEnd + 8 >= slotSize || stemEnd + 8 >= tmpSize) return false;
+  const int nSlot = std::snprintf(slotOut, slotSize, "%.*s.st%d", static_cast<int>(stemEnd), romPath.data(), slot);
+  const int nTmp = std::snprintf(tmpOut, tmpSize, "%.*s.st%d.tmp", static_cast<int>(stemEnd), romPath.data(), slot);
+  return nSlot > 0 && static_cast<size_t>(nSlot) < slotSize && nTmp > 0 && static_cast<size_t>(nTmp) < tmpSize;
+}
+
+bool validateSaveState(const uint8_t* blob, const size_t blobSize, const uint32_t expectedCoreKind,
+                       const uint32_t expectedRomFingerprint, const size_t expectedRomSize,
+                       const size_t expectedCoreBytes, const size_t expectedCartRamBytes, const bool expectedHasRtc,
+                       SaveStateHeader& headerOut) {
+  if (!blob || blobSize < kSaveStateHeaderBytes) return false;
+  if (!deserializeSaveStateHeader(blob, blobSize, headerOut)) return false;
+  const uint32_t expectedRtcBytes = expectedHasRtc ? static_cast<uint32_t>(kSaveStateRtcBytes) : 0U;
+  if (headerOut.version != kSaveStateVersion || headerOut.coreKind != expectedCoreKind ||
+      headerOut.romFingerprint != expectedRomFingerprint || headerOut.romSize != static_cast<uint32_t>(expectedRomSize) ||
+      headerOut.coreStateBytes != static_cast<uint32_t>(expectedCoreBytes) ||
+      headerOut.cartRamBytes != static_cast<uint32_t>(expectedCartRamBytes) ||
+      headerOut.rtcStateBytes != expectedRtcBytes) {
+    return false;
+  }
+  const size_t payloadBytes = expectedCoreBytes + expectedCartRamBytes + expectedRtcBytes;
+  if (blobSize != kSaveStateHeaderBytes + payloadBytes) return false;
+  return crc32(blob + kSaveStateHeaderBytes, payloadBytes) == headerOut.payloadCrc32;
+}
+
 GameLayout computeGameLayout(const int screenW, const int screenH, const bool portrait, const int maxScale) {
   const int capScale = std::max(1, std::min(kMaxScale, maxScale));
   GameLayout out;

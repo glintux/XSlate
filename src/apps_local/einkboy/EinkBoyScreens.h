@@ -77,6 +77,9 @@ struct GameActionsModel {
 enum class PauseRow : uint8_t {
   Resume = 0,
   SaveNow,
+  SaveSlot,
+  SaveState,
+  LoadState,
   Rotate,
   Settings,
   RomLibrary,
@@ -88,6 +91,9 @@ struct InGameMenuModel {
   const char* title = nullptr;
   const char* saveStatus = nullptr;
   bool portrait = true;
+  int activeSlot = 1;
+  bool slotUsed[einkboy::kSaveSlotCount] = {false, false, false};
+  const char* slotMessage = nullptr;
   int selected = 0;
 };
 

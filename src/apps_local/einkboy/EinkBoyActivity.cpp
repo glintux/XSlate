@@ -73,6 +73,11 @@ void freePsramBytes(void* ptr) {
 #endif
 }
 
+struct PsramDeleter {
+  void operator()(uint8_t* ptr) const { freePsramBytes(ptr); }
+};
+using PsramBuffer = std::unique_ptr<uint8_t[], PsramDeleter>;
+
 const char* initErrorString(const int errorCode) {
   switch (errorCode) {
     case 1:
@@ -406,6 +411,11 @@ void EinkBoyActivity::render(RenderLock&&) {
       model.title = gameTitle[0] ? gameTitle : "EINKBOY";
       model.portrait = portrait;
       model.saveStatus = (cartRamSize > 0 || romHasRtc) ? (saveDirty ? "UNSAVED" : "SAVED") : "NO SAVE";
+      model.activeSlot = activeSaveSlot;
+      model.slotMessage = slotStatus;
+      for (int i = 0; i < einkboy::kSaveSlotCount; ++i) {
+        model.slotUsed[i] = slotExists(i + 1);
+      }
 #else
       model.title = "EINKBOY";
 #endif
@@ -606,6 +616,25 @@ void EinkBoyActivity::handlePauseAction(const freeink::ui::ActionEvent& event) {
     case einkboyui::PauseRow::SaveNow:
 #if defined(BOARD_HAS_PSRAM) || defined(SIMULATOR)
       (void)saveCartRam();
+#endif
+      requestUpdate();
+      break;
+    case einkboyui::PauseRow::SaveSlot:
+#if defined(BOARD_HAS_PSRAM) || defined(SIMULATOR)
+      activeSaveSlot = (activeSaveSlot % einkboy::kSaveSlotCount) + 1;
+      slotStatus[0] = '\0';
+#endif
+      requestUpdate();
+      break;
+    case einkboyui::PauseRow::SaveState:
+#if defined(BOARD_HAS_PSRAM) || defined(SIMULATOR)
+      (void)saveStateToSlot(activeSaveSlot);
+#endif
+      requestUpdate();
+      break;
+    case einkboyui::PauseRow::LoadState:
+#if defined(BOARD_HAS_PSRAM) || defined(SIMULATOR)
+      (void)loadStateFromSlot(activeSaveSlot);
 #endif
       requestUpdate();
       break;
@@ -1010,6 +1039,10 @@ bool EinkBoyActivity::launchRom(const size_t gameIdx) {
 
   romInitialized.store(true, std::memory_order_release);
   fatalEmuError.store(false, std::memory_order_release);
+  ranAnyFrame = false;
+  loadedFromSlot = false;
+  activeSaveSlot = 1;
+  slotStatus[0] = '\0';
   rotateRequested = false;
   pauseRequested = false;
   physicalJoypadMask = 0;
@@ -1054,6 +1087,9 @@ void EinkBoyActivity::pauseToMenu() {
   multiTouchActive = false;
   applyJoypad();
   renderer.setOrientation(GfxRenderer::Portrait);
+#endif
+#if defined(BOARD_HAS_PSRAM) || defined(SIMULATOR)
+  slotStatus[0] = '\0';
 #endif
   pauseMenuSelected = 0;
   view = View::InGameMenu;
@@ -1902,6 +1938,7 @@ bool EinkBoyActivity::loadSave(bool* loadedRtcFooter) {
 }
 
 bool EinkBoyActivity::saveCartRam() {
+  if (!ranAnyFrame && !loadedFromSlot) return true;
   if ((!saveDirty && !useWalnutCgb) || ((cartRamSize == 0 || !cartRam) && !romHasRtc) || !rom ||
       (!useWalnutCgb && !einkboy::isBatteryBackedCartType(rom[0x147]))) {
     return true;
@@ -1963,6 +2000,199 @@ bool EinkBoyActivity::saveCartRam() {
   return true;
 }
 
+bool EinkBoyActivity::slotExists(const int slot) const {
+  if (romPath.empty()) return false;
+  char slotPath[256] = {};
+  char tmpPath[256] = {};
+  if (!einkboy::buildSlotPaths(romPath, slot, slotPath, sizeof(slotPath), tmpPath, sizeof(tmpPath))) return false;
+  return Storage.exists(slotPath);
+}
+
+bool EinkBoyActivity::saveStateToSlot(const int slot) {
+  if ((!cgb && !gb) || !rom) return false;
+  char slotPath[256] = {};
+  char tmpPath[256] = {};
+  if (!einkboy::buildSlotPaths(romPath, slot, slotPath, sizeof(slotPath), tmpPath, sizeof(tmpPath))) {
+    std::snprintf(slotStatus, sizeof(slotStatus), "BAD PATH");
+    return false;
+  }
+
+  syncRtcBeforeSave();
+  const size_t coreBytes = useWalnutCgb ? walnut_cgb_state_size(cgb) : sizeof(gb_s);
+  const size_t rtcBytes = romHasRtc ? einkboy::kSaveStateRtcBytes : 0U;
+  const size_t payloadBytes = coreBytes + cartRamSize + rtcBytes;
+  const size_t totalBytes = einkboy::kSaveStateHeaderBytes + payloadBytes;
+  PsramBuffer blob(allocPsramBytes(totalBytes));
+  if (!blob) {
+    LOG_ERR(TAG, "OOM allocating save state (%u bytes)", static_cast<unsigned>(totalBytes));
+    std::snprintf(slotStatus, sizeof(slotStatus), "LOW MEMORY");
+    return false;
+  }
+
+  uint8_t* payload = blob.get() + einkboy::kSaveStateHeaderBytes;
+  if (useWalnutCgb) {
+    if (!walnut_cgb_save_state(cgb, payload, coreBytes)) {
+      std::snprintf(slotStatus, sizeof(slotStatus), "SAVE FAIL");
+      return false;
+    }
+  } else {
+    std::memcpy(payload, gb, sizeof(gb_s));
+  }
+  if (cartRamSize > 0 && cartRam) {
+    std::memcpy(payload + coreBytes, cartRam, cartRamSize);
+  }
+  if (romHasRtc) {
+    einkboy::encodeSaveStateRtc(rtcState, payload + coreBytes + cartRamSize);
+  }
+
+  einkboy::SaveStateHeader header;
+  header.coreKind = useWalnutCgb ? 2U : 1U;
+  header.romFingerprint = einkboy::computeRomFingerprint(rom, romSize);
+  header.romSize = static_cast<uint32_t>(romSize);
+  header.coreStateBytes = static_cast<uint32_t>(coreBytes);
+  header.cartRamBytes = static_cast<uint32_t>(cartRamSize);
+  header.rtcStateBytes = static_cast<uint32_t>(rtcBytes);
+  header.payloadCrc32 = einkboy::crc32(payload, payloadBytes);
+  if (einkboy::serializeSaveStateHeader(header, blob.get(), totalBytes) == 0U) {
+    std::snprintf(slotStatus, sizeof(slotStatus), "SAVE FAIL");
+    return false;
+  }
+
+  bool synced = false;
+  {
+    HalFile file;
+    if (!Storage.openFileForWrite(TAG, tmpPath, file)) {
+      LOG_ERR(TAG, "Unable to open slot temp file: %s", tmpPath);
+      std::snprintf(slotStatus, sizeof(slotStatus), "SAVE FAIL");
+      return false;
+    }
+    const size_t written = file.write(blob.get(), totalBytes);
+    file.flush();
+    synced = (written == totalBytes);
+  }
+  if (!synced) {
+    Storage.remove(tmpPath);
+    std::snprintf(slotStatus, sizeof(slotStatus), "SAVE FAIL");
+    return false;
+  }
+  Storage.remove(slotPath);
+  if (!Storage.rename(tmpPath, slotPath)) {
+    Storage.remove(tmpPath);
+    std::snprintf(slotStatus, sizeof(slotStatus), "SAVE FAIL");
+    return false;
+  }
+  std::snprintf(slotStatus, sizeof(slotStatus), "SAVED S%d", slot);
+  return true;
+}
+
+bool EinkBoyActivity::loadStateFromSlot(const int slot) {
+  if ((!cgb && !gb) || !rom) return false;
+  char slotPath[256] = {};
+  char tmpPath[256] = {};
+  if (!einkboy::buildSlotPaths(romPath, slot, slotPath, sizeof(slotPath), tmpPath, sizeof(tmpPath))) {
+    std::snprintf(slotStatus, sizeof(slotStatus), "BAD PATH");
+    return false;
+  }
+
+  HalFile file;
+  if (!Storage.openFileForRead(TAG, slotPath, file)) {
+    std::snprintf(slotStatus, sizeof(slotStatus), "EMPTY");
+    return false;
+  }
+  const uint64_t fileSize64 = file.fileSize64();
+  if (fileSize64 < einkboy::kSaveStateHeaderBytes || fileSize64 > 1024ULL * 1024ULL) {
+    std::snprintf(slotStatus, sizeof(slotStatus), "BAD SLOT");
+    return false;
+  }
+  const size_t fileSize = static_cast<size_t>(fileSize64);
+  PsramBuffer blob(allocPsramBytes(fileSize));
+  if (!blob) {
+    LOG_ERR(TAG, "OOM reading save state (%u bytes)", static_cast<unsigned>(fileSize));
+    std::snprintf(slotStatus, sizeof(slotStatus), "LOW MEMORY");
+    return false;
+  }
+  size_t offset = 0;
+  while (offset < fileSize) {
+    const int got = file.read(blob.get() + offset, fileSize - offset);
+    if (got <= 0) break;
+    offset += static_cast<size_t>(got);
+  }
+  if (offset != fileSize) {
+    std::snprintf(slotStatus, sizeof(slotStatus), "READ FAIL");
+    return false;
+  }
+
+  const size_t coreBytes = useWalnutCgb ? walnut_cgb_state_size(cgb) : sizeof(gb_s);
+  einkboy::SaveStateHeader header;
+  if (!einkboy::validateSaveState(blob.get(), fileSize, useWalnutCgb ? 2U : 1U,
+                                  einkboy::computeRomFingerprint(rom, romSize), romSize, coreBytes, cartRamSize,
+                                  romHasRtc, header)) {
+    std::snprintf(slotStatus, sizeof(slotStatus), "BAD SLOT");
+    return false;
+  }
+
+  const uint8_t* payload = blob.get() + einkboy::kSaveStateHeaderBytes;
+  if (useWalnutCgb) {
+    if (!walnut_cgb_load_state(cgb, payload, coreBytes)) {
+      std::snprintf(slotStatus, sizeof(slotStatus), "LOAD FAIL");
+      return false;
+    }
+  } else {
+    auto* romReadFn = gb->gb_rom_read;
+    auto* ramReadFn = gb->gb_cart_ram_read;
+    auto* ramWriteFn = gb->gb_cart_ram_write;
+    auto* errorFn = gb->gb_error;
+    auto* serialTxFn = gb->gb_serial_tx;
+    auto* serialRxFn = gb->gb_serial_rx;
+    auto* bootromFn = gb->gb_bootrom_read;
+    auto* lcdDrawFn = gb->display.lcd_draw_line;
+    void* privPtr = gb->direct.priv;
+    std::memcpy(gb, payload, sizeof(gb_s));
+    gb->gb_rom_read = romReadFn;
+    gb->gb_cart_ram_read = ramReadFn;
+    gb->gb_cart_ram_write = ramWriteFn;
+    gb->gb_error = errorFn;
+    gb->gb_serial_tx = serialTxFn;
+    gb->gb_serial_rx = serialRxFn;
+    gb->gb_bootrom_read = bootromFn;
+    gb->display.lcd_draw_line = lcdDrawFn;
+    gb->direct.priv = privPtr;
+    gb->direct.joypad = 0xFFU;
+  }
+
+  if (cartRamSize > 0 && cartRam) {
+    std::memcpy(cartRam, payload + coreBytes, cartRamSize);
+  }
+  if (romHasRtc) {
+    einkboy::decodeSaveStateRtc(payload + coreBytes + cartRamSize, rtcState);
+    uint8_t real5[5] = {};
+    if (useWalnutCgb) {
+      walnut_cgb_get_rtc(cgb, real5, nullptr);
+    } else {
+      std::memcpy(real5, gb->rtc_real.bytes, 5);
+    }
+    int64_t nowEpoch = 0;
+    if (readWallEpoch(nowEpoch)) {
+      (void)einkboy::catchUpRtc(rtcState, real5, true, nowEpoch, 0);
+    }
+    if (useWalnutCgb) {
+      walnut_cgb_set_rtc_raw(cgb, real5, nullptr);
+      walnut_cgb_clear_rtc_counter(cgb);
+    } else {
+      std::memcpy(gb->rtc_real.bytes, real5, 5);
+      gb->counter.rtc_count = 0;
+    }
+    std::memcpy(lastObservedRtcReal, real5, 5);
+  }
+
+  loadedFromSlot = true;
+  saveDirty = true;
+  lastDrawnSourceValid = false;
+  fatalEmuError.store(false, std::memory_order_release);
+  std::snprintf(slotStatus, sizeof(slotStatus), "LOADED S%d", slot);
+  return true;
+}
+
 void EinkBoyActivity::cleanup() {
   romInitialized.store(false, std::memory_order_release);
   if (cgb) {
@@ -2003,6 +2233,10 @@ void EinkBoyActivity::cleanup() {
   activeTouch = TouchControl::None;
   multiTouchActive = false;
   saveDirty = false;
+  ranAnyFrame = false;
+  loadedFromSlot = false;
+  activeSaveSlot = 1;
+  slotStatus[0] = '\0';
   romHasRtc = false;
   rtcState = einkboy::RtcState{};
   std::memset(lastObservedRtcReal, 0, sizeof(lastObservedRtcReal));
@@ -2065,6 +2299,7 @@ void EinkBoyActivity::runEmulation(const uint64_t nowUs) {
       if (fatalEmuError.load(std::memory_order_acquire)) break;
     }
 
+    ranAnyFrame = true;
     if (draw) publishCompletedFrame();
     perfEmuFrames.fetch_add(1, std::memory_order_relaxed);
     nextFrameUs += EMULATION_FRAME_PERIOD_US;

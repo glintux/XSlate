@@ -49,6 +49,11 @@ void walnut_cgb_set_rtc_raw(WalnutCgbContext *context, const uint8_t real5[5], c
 void walnut_cgb_clear_rtc_counter(WalnutCgbContext *context);
 void walnut_cgb_get_rom_name(WalnutCgbContext *context, char *title);
 
+/* Save-state serialization; load preserves host callbacks and re-primes palette caches. */
+size_t walnut_cgb_state_size(const WalnutCgbContext *context);
+int walnut_cgb_save_state(const WalnutCgbContext *context, uint8_t *out, size_t out_size);
+int walnut_cgb_load_state(WalnutCgbContext *context, const uint8_t *in, size_t in_size);
+
 #ifdef __cplusplus
 }
 #endif

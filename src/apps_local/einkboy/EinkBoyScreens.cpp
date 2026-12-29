@@ -252,6 +252,12 @@ const char* pauseRowLabel(const PauseRow row) {
       return "RESUME GAME";
     case PauseRow::SaveNow:
       return "SAVE PROGRESS";
+    case PauseRow::SaveSlot:
+      return "STATE SLOT";
+    case PauseRow::SaveState:
+      return "SAVE STATE";
+    case PauseRow::LoadState:
+      return "LOAD STATE";
     case PauseRow::Rotate:
       return "ROTATE SCREEN";
     case PauseRow::Settings:
@@ -267,9 +273,24 @@ const char* pauseRowLabel(const PauseRow row) {
 }
 
 const char* pauseRowValue(const InGameMenuModel& model, const PauseRow row) {
+  const int slotIdx = (model.activeSlot >= 1 && model.activeSlot <= einkboy::kSaveSlotCount) ? model.activeSlot - 1 : 0;
   switch (row) {
     case PauseRow::SaveNow:
       return model.saveStatus ? model.saveStatus : "";
+    case PauseRow::SaveSlot:
+      switch (slotIdx) {
+        case 1:
+          return "SLOT 2";
+        case 2:
+          return "SLOT 3";
+        default:
+          return "SLOT 1";
+      }
+    case PauseRow::SaveState:
+      if (model.slotMessage && model.slotMessage[0]) return model.slotMessage;
+      return model.slotUsed[slotIdx] ? "USED" : "EMPTY";
+    case PauseRow::LoadState:
+      return model.slotUsed[slotIdx] ? "READY" : "EMPTY";
     case PauseRow::Rotate:
       return model.portrait ? "PORTRAIT" : "LANDSCAPE";
     default:
@@ -295,13 +316,18 @@ void buildInGameMenu(toybox::Screen& screen, const InGameMenuModel& model) {
     rows[i].actionValue = static_cast<int16_t>(i);
   }
 
+  const int16_t rowGap = screen.theme().listRowGap;
+  const int16_t avail = screen.body().height;
+  int16_t rowH = static_cast<int16_t>((avail - rowGap * (kCount - 1)) / kCount);
+  rowH = std::max<int16_t>(36, std::min<int16_t>(toybox::kRowHeight, rowH));
+
   fui::ListProps list;
   list.items = rows;
   list.count = kCount;
   list.selectedIndex = static_cast<int16_t>(model.selected);
   list.action = ActionPauseRow;
-  list.rowHeight = toybox::kRowHeight;
-  list.rowGap = screen.theme().listRowGap;
+  list.rowHeight = rowH;
+  list.rowGap = rowGap;
   screen.list(list);
 }
 

@@ -103,6 +103,34 @@ bool buildSavePaths(std::string_view romPath, char* saveOut, size_t saveSize, ch
                     char* bakOut, size_t bakSize);
 bool parseLibraryLine(std::string_view line, bool& isFavorite, std::string_view& pathOut);
 
+// Manual save-state slots.
+constexpr int kSaveSlotCount = 3;
+constexpr size_t kSaveStateHeaderBytes = 40;
+constexpr uint32_t kSaveStateVersion = 1;
+
+struct SaveStateHeader {
+  uint32_t version = kSaveStateVersion;
+  uint32_t coreKind = 0;
+  uint32_t romFingerprint = 0;
+  uint32_t romSize = 0;
+  uint32_t coreStateBytes = 0;
+  uint32_t cartRamBytes = 0;
+  uint32_t rtcStateBytes = 0;
+  uint32_t payloadCrc32 = 0;
+  uint32_t flags = 0;
+};
+
+uint32_t crc32(const uint8_t* data, size_t len);
+uint32_t computeRomFingerprint(const uint8_t* rom, size_t romSize);
+size_t serializeSaveStateHeader(const SaveStateHeader& h, uint8_t* out, size_t outSize);
+bool deserializeSaveStateHeader(const uint8_t* data, size_t size, SaveStateHeader& out);
+void encodeSaveStateRtc(const RtcState& state, uint8_t out16[16]);
+void decodeSaveStateRtc(const uint8_t in16[16], RtcState& out);
+bool buildSlotPaths(std::string_view romPath, int slot, char* slotOut, size_t slotSize, char* tmpOut, size_t tmpSize);
+bool validateSaveState(const uint8_t* blob, size_t blobSize, uint32_t expectedCoreKind, uint32_t expectedRomFingerprint,
+                       size_t expectedRomSize, size_t expectedCoreBytes, size_t expectedCartRamBytes,
+                       bool expectedHasRtc, SaveStateHeader& headerOut);
+
 // Game area placement in logical renderer coordinates.
 struct GameLayout {
   int scale = 3;

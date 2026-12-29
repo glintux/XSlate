@@ -315,4 +315,76 @@ void walnut_cgb_get_rom_name(WalnutCgbContext *context, char *title) {
   if (context && title) walnut_core_get_rom_name(&context->gb, title);
 }
 
+size_t walnut_cgb_state_size(const WalnutCgbContext *context) {
+  return context ? sizeof(struct gb_s) : 0U;
+}
+
+int walnut_cgb_save_state(const WalnutCgbContext *context, uint8_t *out, size_t out_size) {
+  if (!context || !out || out_size < sizeof(struct gb_s)) return 0;
+  memcpy(out, &context->gb, sizeof(struct gb_s));
+  return 1;
+}
+
+int walnut_cgb_load_state(WalnutCgbContext *context, const uint8_t *in, size_t in_size) {
+  uint8_t (*rom_read)(struct gb_s *, const uint_fast32_t);
+  uint16_t (*rom_read16)(struct gb_s *, const uint_fast32_t);
+  uint32_t (*rom_read32)(struct gb_s *, const uint_fast32_t);
+  uint8_t (*ram_read)(struct gb_s *, const uint_fast32_t);
+  void (*ram_write)(struct gb_s *, const uint_fast32_t, const uint8_t);
+  void (*gb_err)(struct gb_s *, const enum gb_error_e, const uint16_t);
+  void (*serial_tx)(struct gb_s *, const uint8_t);
+  enum gb_serial_rx_ret_e (*serial_rx)(struct gb_s *, uint8_t *);
+  uint8_t (*bootrom_read)(struct gb_s *, const uint_fast16_t);
+  void (*lcd_draw)(struct gb_s *, const uint8_t *, const uint_fast8_t);
+  void *priv;
+  size_t i;
+
+  if (!context || !in || in_size != sizeof(struct gb_s)) return 0;
+
+  rom_read = context->gb.gb_rom_read;
+  rom_read16 = context->gb.gb_rom_read_16bit;
+  rom_read32 = context->gb.gb_rom_read_32bit;
+  ram_read = context->gb.gb_cart_ram_read;
+  ram_write = context->gb.gb_cart_ram_write;
+  gb_err = context->gb.gb_error;
+  serial_tx = context->gb.gb_serial_tx;
+  serial_rx = context->gb.gb_serial_rx;
+  bootrom_read = context->gb.gb_bootrom_read;
+  lcd_draw = context->gb.display.lcd_draw_line;
+  priv = context->gb.direct.priv;
+
+  memcpy(&context->gb, in, sizeof(struct gb_s));
+
+  context->gb.gb_rom_read = rom_read;
+  context->gb.gb_rom_read_16bit = rom_read16;
+  context->gb.gb_rom_read_32bit = rom_read32;
+  context->gb.gb_cart_ram_read = ram_read;
+  context->gb.gb_cart_ram_write = ram_write;
+  context->gb.gb_error = gb_err;
+  context->gb.gb_serial_tx = serial_tx;
+  context->gb.gb_serial_rx = serial_rx;
+  context->gb.gb_bootrom_read = bootrom_read;
+  context->gb.display.lcd_draw_line = lcd_draw;
+  context->gb.direct.priv = priv;
+  context->gb.direct.joypad = 0xFFU;
+
+  context->fatal_occurred = 0;
+  context->has_frame_jmp = 0;
+
+  for (i = 0; i < 32U; ++i) {
+    const uint16_t bg = (uint16_t)(context->gb.cgb.BGPalette[2U * i] |
+                                   ((uint16_t)context->gb.cgb.BGPalette[2U * i + 1U] << 8));
+    const uint16_t obj = (uint16_t)(context->gb.cgb.OAMPalette[2U * i] |
+                                    ((uint16_t)context->gb.cgb.OAMPalette[2U * i + 1U] << 8));
+    context->gb.cgb.fixPalette[i] = bgr555_to_rgb565_accurate(bg);
+    context->gb.cgb.fixPalette[0x20U + i] = bgr555_to_rgb565_accurate(obj);
+  }
+  for (i = 0; i < 64U; ++i) {
+    const uint16_t p = context->gb.cgb.fixPalette[i];
+    context->luminance.source[i] = p;
+    context->luminance.luminance[i] = walnut_cgb_rgb565_to_luminance(p);
+  }
+  return 1;
+}
+
 #endif  /* defined(BOARD_HAS_PSRAM) || defined(SIMULATOR) */

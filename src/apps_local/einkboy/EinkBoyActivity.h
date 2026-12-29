@@ -188,6 +188,10 @@ class EinkBoyActivity final : public Activity {
   bool rotateRequested = false;
   bool pauseRequested = false;
   bool saveDirty = false;
+  bool ranAnyFrame = false;
+  bool loadedFromSlot = false;
+  int activeSaveSlot = 1;
+  char slotStatus[32] = {};
   bool romHasRtc = false;
   einkboy::RtcState rtcState{};
   uint8_t lastObservedRtcReal[5] = {};
@@ -269,6 +273,9 @@ class EinkBoyActivity final : public Activity {
   bool saveCartRam();
   bool readWallEpoch(int64_t& epochOut) const;
   void syncRtcBeforeSave();
+  bool slotExists(int slot) const;
+  bool saveStateToSlot(int slot);
+  bool loadStateFromSlot(int slot);
   void cleanup();
 
   void runEmulation(uint64_t nowUs);
