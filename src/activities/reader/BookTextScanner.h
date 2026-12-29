@@ -35,8 +35,11 @@ class BookTextScanner final : public Print {
     std::string previewQuery(const std::string& query) const {
       if (!snippetMatchLength || query.find_first_of("*^") == std::string::npos) return query;
       std::string text(snippet + snippetMatchOffset, snippetMatchLength);
-      if (query.front() == '*') text.insert(0, 1, '*');
-      if (query.back() == '*') text.push_back('*');
+      // Match setQuery's treatment of spaces around the keyboard input.
+      const size_t first = query.find_first_not_of(' ');
+      const size_t last = query.find_last_not_of(' ');
+      if (first != std::string::npos && query[first] == '*') text.insert(0, 1, '*');
+      if (last != std::string::npos && query[last] == '*') text.push_back('*');
       return text;
     }
     char snippet[SNIPPET_BYTES + 1] = {};
@@ -86,7 +89,7 @@ class BookTextScanner final : public Print {
   static constexpr size_t SNIPPET_AFTER = 36;
   static constexpr size_t MAX_PENDING = 4;
 
-  enum class Mode : uint8_t { Text, Tag, Comment, Entity };
+  enum class Mode : uint8_t { Text, Tag, Comment, Cdata, Entity };
 
   void feed(uint8_t c);
   void handleTagEnd();
@@ -129,6 +132,7 @@ class BookTextScanner final : public Print {
   uint16_t skipDepth = 0;
   uint8_t quote = 0;
   uint8_t commentDashes = 0;
+  uint8_t cdataBrackets = 0;
   bool hidden = false;
   uint8_t attributeLength = 0;
   char attribute[7] = {};
