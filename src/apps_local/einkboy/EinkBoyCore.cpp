@@ -208,7 +208,7 @@ size_t serializeSettings(const Settings& settings, uint8_t* out, const size_t ou
   out[10] = static_cast<uint8_t>(settings.downAction);
   out[11] = static_cast<uint8_t>(settings.confirmAction);
   out[12] = settings.ditherMode <= 2 ? settings.ditherMode : 0;
-  out[13] = settings.autoClean <= 1 ? settings.autoClean : 0;
+  out[13] = settings.autoClean <= 2 ? settings.autoClean : 0;
   out[14] = settings.scaleMode <= 1 ? settings.scaleMode : 0;
   out[15] = settings.spiClock <= 1 ? settings.spiClock : 0;
   return kSettingsBinarySize;
@@ -226,10 +226,132 @@ bool deserializeSettings(const uint8_t* data, const size_t size, Settings& out) 
   out.downAction = sanitizeAction(data[10], defaults.downAction);
   out.confirmAction = sanitizeAction(data[11], defaults.confirmAction);
   out.ditherMode = (size >= 13 && data[12] <= 2) ? data[12] : defaults.ditherMode;
-  out.autoClean = (size >= 14 && data[13] <= 1) ? data[13] : defaults.autoClean;
+  out.autoClean = (size >= 14 && data[13] <= 2) ? data[13] : defaults.autoClean;
   out.scaleMode = (size >= 15 && data[14] <= 1) ? data[14] : defaults.scaleMode;
   out.spiClock = (size >= 16 && data[15] <= 1) ? data[15] : defaults.spiClock;
   return true;
+}
+
+bool detectSceneChange(const uint8_t* prev, const uint8_t* curr, const size_t pixelCount, const bool isCgbLuminance,
+                       const uint8_t thresholdPercent) {
+  if (!prev || !curr || pixelCount == 0 || thresholdPercent == 0) return false;
+  const uint64_t pct = thresholdPercent > 100 ? 100ULL : thresholdPercent;
+  const uint64_t target = (static_cast<uint64_t>(pixelCount) * pct + 99ULL) / 100ULL;
+  uint64_t changed = 0;
+  if (isCgbLuminance) {
+    for (size_t i = 0; i < pixelCount; ++i) {
+      const int diff = static_cast<int>(prev[i]) - static_cast<int>(curr[i]);
+      if (diff >= 48 || diff <= -48) {
+        if (++changed >= target) return true;
+      }
+    }
+  } else {
+    for (size_t i = 0; i < pixelCount; ++i) {
+      if ((prev[i] & 0x03U) != (curr[i] & 0x03U)) {
+        if (++changed >= target) return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool buildVideoOverridePath(const std::string_view romPath, char* out, const size_t outSize, char* tmpOut,
+                            const size_t tmpSize) {
+  if (romPath.empty() || !out || !tmpOut) return false;
+  const int nOut = std::snprintf(out, outSize, "%.*s.video", static_cast<int>(romPath.size()), romPath.data());
+  const int nTmp = std::snprintf(tmpOut, tmpSize, "%.*s.video.tmp", static_cast<int>(romPath.size()), romPath.data());
+  return nOut > 0 && static_cast<size_t>(nOut) < outSize && nTmp > 0 && static_cast<size_t>(nTmp) < tmpSize;
+}
+
+Settings applyVideoOverrides(const Settings& global, const GameVideoOverrides& overrides) {
+  Settings eff = global;
+  if (overrides.refresh >= 0 && overrides.refresh <= 3) eff.refresh = static_cast<uint8_t>(overrides.refresh);
+  if (overrides.ditherMode >= 0 && overrides.ditherMode <= 2) {
+    eff.ditherMode = static_cast<uint8_t>(overrides.ditherMode);
+  }
+  if (overrides.scaleMode >= 0 && overrides.scaleMode <= 1) eff.scaleMode = static_cast<uint8_t>(overrides.scaleMode);
+  if (overrides.autoClean >= 0 && overrides.autoClean <= 2) eff.autoClean = static_cast<uint8_t>(overrides.autoClean);
+  if (overrides.spiClock >= 0 && overrides.spiClock <= 1) eff.spiClock = static_cast<uint8_t>(overrides.spiClock);
+  return eff;
+}
+
+GameVideoOverrides diffVideoOverrides(const Settings& global, const Settings& effective) {
+  GameVideoOverrides out;
+  if (effective.refresh != global.refresh) out.refresh = static_cast<int8_t>(effective.refresh);
+  if (effective.ditherMode != global.ditherMode) out.ditherMode = static_cast<int8_t>(effective.ditherMode);
+  if (effective.scaleMode != global.scaleMode) out.scaleMode = static_cast<int8_t>(effective.scaleMode);
+  if (effective.autoClean != global.autoClean) out.autoClean = static_cast<int8_t>(effective.autoClean);
+  if (effective.spiClock != global.spiClock) out.spiClock = static_cast<int8_t>(effective.spiClock);
+  return out;
+}
+
+size_t serializeVideoOverrides(const GameVideoOverrides& overrides, char* out, const size_t outSize) {
+  if (!out || outSize == 0) return 0U;
+  out[0] = '\0';
+  size_t pos = 0;
+  auto appendKey = [&](const char* key, const int8_t value) -> bool {
+    if (value < 0) return true;
+    const int n = std::snprintf(out + pos, outSize - pos, "%s=%d\n", key, static_cast<int>(value));
+    if (n <= 0 || static_cast<size_t>(n) >= outSize - pos) return false;
+    pos += static_cast<size_t>(n);
+    return true;
+  };
+  if (!appendKey("refresh", overrides.refresh) || !appendKey("dither", overrides.ditherMode) ||
+      !appendKey("scale", overrides.scaleMode) || !appendKey("clean", overrides.autoClean) ||
+      !appendKey("spi", overrides.spiClock)) {
+    return 0U;
+  }
+  return pos;
+}
+
+namespace {
+bool parseUintValue(const std::string_view text, const int maxVal, int8_t& out) {
+  if (text.empty()) return false;
+  int value = 0;
+  for (const char c : text) {
+    if (c < '0' || c > '9') return false;
+    value = value * 10 + (c - '0');
+    if (value > maxVal) return false;
+  }
+  out = static_cast<int8_t>(value);
+  return true;
+}
+}  // namespace
+
+bool parseVideoOverrides(const std::string_view text, GameVideoOverrides& out) {
+  out = GameVideoOverrides{};
+  bool parsedAny = false;
+  size_t start = 0;
+  while (start < text.size()) {
+    size_t end = text.find('\n', start);
+    if (end == std::string_view::npos) end = text.size();
+    std::string_view line = text.substr(start, end - start);
+    start = end + 1;
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    if (line.empty() || line[0] == '#') continue;
+    const size_t eq = line.find('=');
+    if (eq == std::string_view::npos) continue;
+    const std::string_view key = line.substr(0, eq);
+    const std::string_view val = line.substr(eq + 1);
+    int8_t parsed = -1;
+    if (key == "refresh" && parseUintValue(val, 3, parsed)) {
+      out.refresh = parsed;
+      parsedAny = true;
+    } else if (key == "dither" && parseUintValue(val, 2, parsed)) {
+      out.ditherMode = parsed;
+      parsedAny = true;
+    } else if (key == "scale" && parseUintValue(val, 1, parsed)) {
+      out.scaleMode = parsed;
+      parsedAny = true;
+    } else if (key == "clean" && parseUintValue(val, 2, parsed)) {
+      out.autoClean = parsed;
+      parsedAny = true;
+    } else if (key == "spi" && parseUintValue(val, 1, parsed)) {
+      out.spiClock = parsed;
+      parsedAny = true;
+    }
+  }
+  return parsedAny;
 }
 
 size_t romBankCountFromCode(const uint8_t code) {

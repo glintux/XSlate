@@ -56,7 +56,7 @@ struct Settings {
   //             1 SMOOTH (panel-parity / Floyd-Steinberg),
   //             2 1-BPP (high-contrast threshold without checkerboard dither).
   uint8_t ditherMode = 0;
-  // autoClean: 0 ON PAUSE (clean on pause/resume/rotate only), 1 AUTO 60S (periodic 60s mid-gameplay clean).
+  // autoClean: 0 ON PAUSE, 1 AUTO 60S, 2 SCENE (clean full refresh on major scene transitions).
   uint8_t autoClean = 0;
   // scaleMode: 0 = 3X (480x432), 1 = 2X (320x288).
   uint8_t scaleMode = 0;
@@ -66,12 +66,30 @@ struct Settings {
 
 constexpr size_t kSettingsBinarySize = 16;
 
+struct GameVideoOverrides {
+  int8_t refresh = -1;
+  int8_t ditherMode = -1;
+  int8_t scaleMode = -1;
+  int8_t autoClean = -1;
+  int8_t spiClock = -1;
+
+  bool isEmpty() const { return refresh < 0 && ditherMode < 0 && scaleMode < 0 && autoClean < 0 && spiClock < 0; }
+};
+
 const char* buttonActionLabel(ButtonAction action);
 ButtonAction nextButtonAction(ButtonAction action);
 uint8_t joypadBitForAction(ButtonAction action);
 
 size_t serializeSettings(const Settings& settings, uint8_t* out, size_t outSize);
 bool deserializeSettings(const uint8_t* data, size_t size, Settings& out);
+
+bool detectSceneChange(const uint8_t* prev, const uint8_t* curr, size_t pixelCount, bool isCgbLuminance,
+                       uint8_t thresholdPercent = 45);
+bool buildVideoOverridePath(std::string_view romPath, char* out, size_t outSize, char* tmpOut, size_t tmpSize);
+Settings applyVideoOverrides(const Settings& global, const GameVideoOverrides& overrides);
+GameVideoOverrides diffVideoOverrides(const Settings& global, const Settings& effective);
+size_t serializeVideoOverrides(const GameVideoOverrides& overrides, char* out, size_t outSize);
+bool parseVideoOverrides(std::string_view text, GameVideoOverrides& out);
 
 // Cartridge & ROM metadata helpers.
 constexpr size_t kRtcFooterBytes = 48;

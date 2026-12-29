@@ -243,7 +243,8 @@ void EinkBoyActivity::render(RenderLock&&) {
     }
     if (redrawChrome) renderer.clearScreen(0xFF);
     const uint64_t tDraw0 = nowMicros();
-    const DrawStatus drawStatus = drawGameFrame(redrawChrome);
+    bool sceneChanged = false;
+    const DrawStatus drawStatus = drawGameFrame(redrawChrome, &sceneChanged);
     if (drawStatus == DrawStatus::Drawn) {
       perfDrawUsTotal += static_cast<uint32_t>(nowMicros() - tDraw0);
       ++perfDrawCount;
@@ -257,7 +258,16 @@ void EinkBoyActivity::render(RenderLock&&) {
       chromeKey = chrome;
     }
 
-    if (cleaning) {
+    const bool doFullRefresh = cleaning || (sceneChanged && drawStatus == DrawStatus::Drawn);
+    if (doFullRefresh) {
+      if (!cleaning) {
+        display.endPulseDrive();
+        display.finishOverlapped();
+        if (renderer.supportsAsyncRefresh()) {
+          renderer.waitRefreshComplete();
+        }
+        pulseScreenValid = false;
+      }
       display.finishOverlapped();
       renderer.displayBuffer(HalDisplay::HALF_REFRESH);
       if (pulseMode && pulseScreen) {
@@ -425,11 +435,13 @@ void EinkBoyActivity::render(RenderLock&&) {
     }
     case View::Settings: {
       einkboyui::SettingsModel model;
-      model.settings = settings;
+      model.settings = (settingsFromGame && settingsScopePerGame) ? settings : globalSettings;
       model.asyncSupported = renderer.supportsAsyncRefresh();
       model.pulseSupported = display.supportsPulseDrive();
       model.highSpiSupported = (display.maxGameSpiHz() >= 40000000u);
       model.fromGame = settingsFromGame;
+      model.perGameScope = settingsScopePerGame;
+      model.gameOverrides = gameVideoOverrides;
       model.selected = settingsSelected;
       einkboyui::buildSettings(screen, model);
       break;
@@ -641,7 +653,8 @@ void EinkBoyActivity::handlePauseAction(const freeink::ui::ActionEvent& event) {
     case einkboyui::PauseRow::Rotate:
 #if defined(BOARD_HAS_PSRAM) || defined(SIMULATOR)
       portrait = !portrait;
-      settings.layout = portrait ? 0 : 1;
+      globalSettings.layout = portrait ? 0 : 1;
+      settings.layout = globalSettings.layout;
       saveSettingsProfile(settingsForCgb);
 #endif
       requestUpdate();
@@ -677,69 +690,97 @@ void EinkBoyActivity::handleSettingsAction(const freeink::ui::ActionEvent& event
 
 void EinkBoyActivity::openSettings(const bool fromGame) {
   settingsFromGame = fromGame;
-  settingsSelected = 0;
-  if (!fromGame) loadSettingsProfile(false);
+  settingsSelected = fromGame ? static_cast<int>(einkboyui::SettingRow::Scope)
+                              : static_cast<int>(einkboyui::SettingRow::Orientation);
+  if (!fromGame) {
+    loadSettingsProfile(false);
+    settingsScopePerGame = false;
+  } else {
+    settingsScopePerGame = !gameVideoOverrides.isEmpty();
+  }
   view = View::Settings;
   requestUpdate();
 }
 
 void EinkBoyActivity::handleSettingToggle(const einkboyui::SettingRow row) {
+  if (row == einkboyui::SettingRow::Scope) {
+    if (settingsFromGame) settingsScopePerGame = !settingsScopePerGame;
+    requestUpdate();
+    return;
+  }
+  const bool isVideoRow = (row == einkboyui::SettingRow::RefreshMode || row == einkboyui::SettingRow::SpiClock ||
+                           row == einkboyui::SettingRow::DitherMode || row == einkboyui::SettingRow::ScaleMode ||
+                           row == einkboyui::SettingRow::AutoClean);
+  const bool editGameOverride = settingsFromGame && settingsScopePerGame && isVideoRow;
+  einkboy::Settings& target = editGameOverride ? settings : globalSettings;
+
   switch (row) {
+    case einkboyui::SettingRow::Scope:
+      return;
     case einkboyui::SettingRow::Orientation:
-      settings.layout = settings.layout == 0 ? 1 : 0;
+      target.layout = target.layout == 0 ? 1 : 0;
 #if defined(BOARD_HAS_PSRAM) || defined(SIMULATOR)
-      if (settingsFromGame) portrait = (settings.layout == 0);
+      if (settingsFromGame) portrait = (target.layout == 0);
 #endif
       break;
     case einkboyui::SettingRow::RefreshMode:
       if (display.supportsPulseDrive()) {
         static constexpr uint8_t kOrder[4] = {1, 3, 2, 0};  // 0->1->3->2->0 (FAST->TURBO->PULSE->STANDARD)
-        settings.refresh = kOrder[settings.refresh <= 3 ? settings.refresh : 0];
+        target.refresh = kOrder[target.refresh <= 3 ? target.refresh : 0];
       } else {
-        settings.refresh = static_cast<uint8_t>((settings.refresh + 1U) % 3U);
+        target.refresh = static_cast<uint8_t>((target.refresh + 1U) % 3U);
       }
       break;
     case einkboyui::SettingRow::SpiClock:
-      settings.spiClock = settings.spiClock == 0 ? 1 : 0;
+      target.spiClock = target.spiClock == 0 ? 1 : 0;
       break;
     case einkboyui::SettingRow::DitherMode:
-      settings.ditherMode = static_cast<uint8_t>((settings.ditherMode + 1U) % 3U);
+      target.ditherMode = static_cast<uint8_t>((target.ditherMode + 1U) % 3U);
 #if defined(BOARD_HAS_PSRAM) || defined(SIMULATOR)
       lastDrawnSourceValid = false;
 #endif
       break;
     case einkboyui::SettingRow::ScaleMode:
-      settings.scaleMode = settings.scaleMode == 0 ? 1 : 0;
-#if defined(BOARD_HAS_PSRAM) || defined(SIMULATOR)
-      lastDrawnSourceValid = false;
-      if (settingsFromGame) {
-        setGameLayout();
-        chromeKey = CHROME_NONE;
-      }
-#endif
+      target.scaleMode = target.scaleMode == 0 ? 1 : 0;
       break;
     case einkboyui::SettingRow::AutoClean:
-      settings.autoClean = settings.autoClean == 0 ? 1 : 0;
+      target.autoClean = static_cast<uint8_t>((target.autoClean + 1U) % 3U);
       break;
     case einkboyui::SettingRow::TouchControls:
-      settings.touchControls = settings.touchControls ? 0 : 1;
+      target.touchControls = target.touchControls ? 0 : 1;
       break;
     case einkboyui::SettingRow::ShowTitle:
-      settings.showGameTitle = settings.showGameTitle ? 0 : 1;
+      target.showGameTitle = target.showGameTitle ? 0 : 1;
       break;
     case einkboyui::SettingRow::ButtonUp:
-      settings.upAction = einkboy::nextButtonAction(settings.upAction);
+      target.upAction = einkboy::nextButtonAction(target.upAction);
       break;
     case einkboyui::SettingRow::ButtonDown:
-      settings.downAction = einkboy::nextButtonAction(settings.downAction);
+      target.downAction = einkboy::nextButtonAction(target.downAction);
       break;
     case einkboyui::SettingRow::ButtonConfirm:
-      settings.confirmAction = einkboy::nextButtonAction(settings.confirmAction);
+      target.confirmAction = einkboy::nextButtonAction(target.confirmAction);
       break;
     case einkboyui::SettingRow::Count:
       return;
   }
-  saveSettingsProfile(settingsForCgb);
+
+  if (editGameOverride) {
+    gameVideoOverrides = einkboy::diffVideoOverrides(globalSettings, settings);
+    (void)saveGameVideoOverrides();
+  } else {
+    saveSettingsProfile(settingsForCgb);
+    settings = settingsFromGame ? einkboy::applyVideoOverrides(globalSettings, gameVideoOverrides) : globalSettings;
+  }
+#if defined(BOARD_HAS_PSRAM) || defined(SIMULATOR)
+  if (row == einkboyui::SettingRow::ScaleMode) {
+    lastDrawnSourceValid = false;
+    if (settingsFromGame) {
+      setGameLayout();
+      chromeKey = CHROME_NONE;
+    }
+  }
+#endif
   requestUpdate();
 }
 
@@ -753,21 +794,75 @@ void EinkBoyActivity::openNotice(const char* headline, const char* detail, const
 
 void EinkBoyActivity::loadSettingsProfile(const bool cgbProfile) {
   settingsForCgb = cgbProfile;
-  settings = einkboy::Settings{};
+  globalSettings = einkboy::Settings{};
   const char* path = cgbProfile ? kCgbSettingsPath : kDmgSettingsPath;
   HalFile file;
-  if (!Storage.openFileForRead(TAG, path, file)) return;
-  uint8_t bytes[einkboy::kSettingsBinarySize] = {};
-  const int count = file.read(bytes, sizeof(bytes));
-  if (count > 0) {
-    (void)einkboy::deserializeSettings(bytes, static_cast<size_t>(count), settings);
+  if (Storage.openFileForRead(TAG, path, file)) {
+    uint8_t bytes[einkboy::kSettingsBinarySize] = {};
+    const int count = file.read(bytes, sizeof(bytes));
+    if (count > 0) {
+      (void)einkboy::deserializeSettings(bytes, static_cast<size_t>(count), globalSettings);
+    }
   }
+  settings = globalSettings;
+}
+
+void EinkBoyActivity::loadGameVideoOverrides() {
+  gameVideoOverrides = einkboy::GameVideoOverrides{};
+#if defined(BOARD_HAS_PSRAM) || defined(SIMULATOR)
+  if (romPath.empty()) return;
+  char path[256] = {};
+  char tmpPath[256] = {};
+  if (!einkboy::buildVideoOverridePath(romPath, path, sizeof(path), tmpPath, sizeof(tmpPath))) return;
+  HalFile file;
+  if (!Storage.openFileForRead(TAG, path, file)) return;
+  char buf[160] = {};
+  const int got = file.read(buf, sizeof(buf) - 1);
+  if (got > 0) {
+    (void)einkboy::parseVideoOverrides(std::string_view(buf, static_cast<size_t>(got)), gameVideoOverrides);
+  }
+#endif
+}
+
+bool EinkBoyActivity::saveGameVideoOverrides() const {
+#if defined(BOARD_HAS_PSRAM) || defined(SIMULATOR)
+  if (romPath.empty()) return false;
+  char path[256] = {};
+  char tmpPath[256] = {};
+  if (!einkboy::buildVideoOverridePath(romPath, path, sizeof(path), tmpPath, sizeof(tmpPath))) return false;
+  if (gameVideoOverrides.isEmpty()) {
+    if (Storage.exists(path)) Storage.remove(path);
+    return true;
+  }
+  char buf[160] = {};
+  const size_t n = einkboy::serializeVideoOverrides(gameVideoOverrides, buf, sizeof(buf));
+  if (n == 0) return false;
+  bool written = false;
+  {
+    HalFile file;
+    if (!Storage.openFileForWrite(TAG, tmpPath, file)) return false;
+    written = file.write(buf, n) == n;
+    file.flush();
+  }
+  if (!written) {
+    Storage.remove(tmpPath);
+    return false;
+  }
+  Storage.remove(path);
+  if (!Storage.rename(tmpPath, path)) {
+    Storage.remove(tmpPath);
+    return false;
+  }
+  return true;
+#else
+  return false;
+#endif
 }
 
 bool EinkBoyActivity::saveSettingsProfile(const bool cgbProfile) const {
   (void)Storage.mkdir("/.crosspoint");
   uint8_t bytes[einkboy::kSettingsBinarySize] = {};
-  const size_t n = einkboy::serializeSettings(settings, bytes, sizeof(bytes));
+  const size_t n = einkboy::serializeSettings(globalSettings, bytes, sizeof(bytes));
   if (n == 0) return false;
 
   const char* tempPath = cgbProfile ? kCgbSettingsTempPath : kDmgSettingsTempPath;
@@ -988,6 +1083,9 @@ bool EinkBoyActivity::launchRom(const size_t gameIdx) {
   rtcState = einkboy::RtcState{};
   std::memset(lastObservedRtcReal, 0, sizeof(lastObservedRtcReal));
   loadSettingsProfile(useWalnutCgb);
+  loadGameVideoOverrides();
+  settings = einkboy::applyVideoOverrides(globalSettings, gameVideoOverrides);
+  lastSceneCleanUs = 0;
   portrait = (settings.layout == 0);
 
   bool loadedRtcFooter = false;
@@ -1193,7 +1291,7 @@ void EinkBoyActivity::emuTaskLoop() {
     runEmulation(nowUs);
     if (nowUs >= nextCleanUs) {
       nextCleanUs = nowUs + CLEAN_PERIOD_US;
-      if (settings.autoClean != 0) {
+      if (settings.autoClean == 1) {
         fullRefreshDue.store(true, std::memory_order_release);
       }
     }
@@ -1238,7 +1336,7 @@ void EinkBoyActivity::routePlaying() {
   runEmulation(nowUs);
   if (nowUs >= nextCleanUs) {
     nextCleanUs = nowUs + CLEAN_PERIOD_US;
-    if (settings.autoClean != 0) {
+    if (settings.autoClean == 1) {
       fullRefreshDue.store(true, std::memory_order_release);
     }
   }
@@ -1511,7 +1609,8 @@ void EinkBoyActivity::rotatePlayingLayout() {
     renderer.setOrientation(portrait ? GfxRenderer::Portrait : GfxRenderer::LandscapeCounterClockwise);
     setGameLayout();
   }
-  settings.layout = portrait ? 0 : 1;
+  globalSettings.layout = portrait ? 0 : 1;
+  settings.layout = globalSettings.layout;
   saveSettingsProfile(settingsForCgb);
   chromeKey = CHROME_NONE;
   lastDrawnSourceValid = false;
@@ -2237,6 +2336,9 @@ void EinkBoyActivity::cleanup() {
   loadedFromSlot = false;
   activeSaveSlot = 1;
   slotStatus[0] = '\0';
+  gameVideoOverrides = einkboy::GameVideoOverrides{};
+  settingsScopePerGame = false;
+  lastSceneCleanUs = 0;
   romHasRtc = false;
   rtcState = einkboy::RtcState{};
   std::memset(lastObservedRtcReal, 0, sizeof(lastObservedRtcReal));
@@ -2341,7 +2443,8 @@ void EinkBoyActivity::releaseRenderedFrame() {
   renderFrame.store(0xFF, std::memory_order_release);
 }
 
-EinkBoyActivity::DrawStatus EinkBoyActivity::drawGameFrame(const bool forceRedraw) {
+EinkBoyActivity::DrawStatus EinkBoyActivity::drawGameFrame(const bool forceRedraw, bool* sceneChangedOut) {
+  if (sceneChangedOut) *sceneChangedOut = false;
   const uint8_t frameIndex = readyFrame.load(std::memory_order_acquire);
   const uint8_t* source = nullptr;
   if (frameIndex <= 1) {
@@ -2382,6 +2485,15 @@ EinkBoyActivity::DrawStatus EinkBoyActivity::drawGameFrame(const bool forceRedra
   }
 
   if (drawn && lastDrawnSource && source != lastDrawnSource) {
+    if (!forceRedraw && settings.autoClean == 2 && lastDrawnSourceValid) {
+      const uint64_t nowUs = nowMicros();
+      if (lastSceneCleanUs == 0 || (nowUs - lastSceneCleanUs) >= SCENE_CLEAN_COOLDOWN_US) {
+        if (einkboy::detectSceneChange(lastDrawnSource, source, einkboy::kFrameBytes, useWalnutCgb)) {
+          lastSceneCleanUs = nowUs;
+          if (sceneChangedOut) *sceneChangedOut = true;
+        }
+      }
+    }
     std::memcpy(lastDrawnSource, source, einkboy::kFrameBytes);
     lastDrawnSourceValid = true;
   }

@@ -333,6 +333,8 @@ void buildInGameMenu(toybox::Screen& screen, const InGameMenuModel& model) {
 
 const char* settingRowLabel(const SettingRow row) {
   switch (row) {
+    case SettingRow::Scope:
+      return "VIDEO SCOPE";
     case SettingRow::Orientation:
       return "ORIENTATION";
     case SettingRow::RefreshMode:
@@ -363,7 +365,11 @@ const char* settingRowLabel(const SettingRow row) {
 
 void formatSettingRowValue(const SettingsModel& model, const SettingRow row, char* out, const size_t outSize) {
   if (!out || outSize == 0) return;
+  const bool markOverrides = model.fromGame && model.perGameScope;
   switch (row) {
+    case SettingRow::Scope:
+      std::snprintf(out, outSize, "%s", model.perGameScope ? "THIS GAME" : "GLOBAL");
+      return;
     case SettingRow::Orientation:
       std::snprintf(out, outSize, "%s", model.settings.layout == 0 ? "PORTRAIT" : "LANDSCAPE");
       return;
@@ -376,11 +382,12 @@ void formatSettingRowValue(const SettingsModel& model, const SettingRow row, cha
       } else if (model.settings.refresh == 3) {
         label = model.pulseSupported ? "PULSE" : "TURBO";
       }
-      std::snprintf(out, outSize, "%s", label);
+      std::snprintf(out, outSize, "%s%s", label, (markOverrides && model.gameOverrides.refresh >= 0) ? " *" : "");
       return;
     }
     case SettingRow::SpiClock:
-      std::snprintf(out, outSize, "%s", model.settings.spiClock == 1 ? "40 MHZ" : "20 MHZ");
+      std::snprintf(out, outSize, "%s%s", model.settings.spiClock == 1 ? "40 MHZ" : "20 MHZ",
+                    (markOverrides && model.gameOverrides.spiClock >= 0) ? " *" : "");
       return;
     case SettingRow::DitherMode: {
       const char* label = "STABLE";
@@ -389,15 +396,23 @@ void formatSettingRowValue(const SettingsModel& model, const SettingRow row, cha
       } else if (model.settings.ditherMode == 2) {
         label = "1-BPP";
       }
-      std::snprintf(out, outSize, "%s", label);
+      std::snprintf(out, outSize, "%s%s", label, (markOverrides && model.gameOverrides.ditherMode >= 0) ? " *" : "");
       return;
     }
     case SettingRow::ScaleMode:
-      std::snprintf(out, outSize, "%s", model.settings.scaleMode == 1 ? "2X" : "3X");
+      std::snprintf(out, outSize, "%s%s", model.settings.scaleMode == 1 ? "2X" : "3X",
+                    (markOverrides && model.gameOverrides.scaleMode >= 0) ? " *" : "");
       return;
-    case SettingRow::AutoClean:
-      std::snprintf(out, outSize, "%s", model.settings.autoClean == 0 ? "ON PAUSE" : "AUTO 60S");
+    case SettingRow::AutoClean: {
+      const char* label = "ON PAUSE";
+      if (model.settings.autoClean == 1) {
+        label = "AUTO 60S";
+      } else if (model.settings.autoClean == 2) {
+        label = "SCENE";
+      }
+      std::snprintf(out, outSize, "%s%s", label, (markOverrides && model.gameOverrides.autoClean >= 0) ? " *" : "");
       return;
+    }
     case SettingRow::TouchControls:
       std::snprintf(out, outSize, "%s", model.settings.touchControls ? "ON" : "OFF");
       return;
@@ -421,6 +436,9 @@ void formatSettingRowValue(const SettingsModel& model, const SettingRow row, cha
 
 const char* settingRowHint(const SettingsModel& model, const SettingRow row) {
   switch (row) {
+    case SettingRow::Scope:
+      return model.perGameScope ? "THIS GAME: OVERRIDES SAVED IN <ROM>.VIDEO"
+                                : "GLOBAL: APPLIES TO ALL GAMES OF THIS SYSTEM";
     case SettingRow::Orientation:
       return "PORTRAIT OR LANDSCAPE GAME LAYOUT";
     case SettingRow::RefreshMode:
@@ -441,6 +459,7 @@ const char* settingRowHint(const SettingsModel& model, const SettingRow row) {
       return model.settings.scaleMode == 1 ? "2X (320X288): SMALLER VIEW, ~55% FEWER PIXEL WRITES"
                                            : "3X (480X432): FULL-WIDTH VIEWPORT";
     case SettingRow::AutoClean:
+      if (model.settings.autoClean == 2) return "SCENE: CLEAN FULL REFRESH ON MAJOR SCREEN TRANSITIONS";
       return model.settings.autoClean == 0 ? "ON PAUSE: CLEARS GHOSTS ON PAUSE OR ROTATE ONLY"
                                            : "AUTO 60S: PERIODIC FULL FLASH DURING GAMEPLAY";
     case SettingRow::TouchControls:
@@ -473,6 +492,7 @@ void buildSettings(toybox::Screen& screen, const SettingsModel& model) {
   int visibleCount = 0;
   for (int i = 0; i < kMaxRows; ++i) {
     const SettingRow row = static_cast<SettingRow>(i);
+    if (row == SettingRow::Scope && !model.fromGame) continue;
     if (row == SettingRow::SpiClock && !model.highSpiSupported) continue;
     visibleRows[visibleCount++] = row;
   }
@@ -507,7 +527,7 @@ void buildSettings(toybox::Screen& screen, const SettingsModel& model) {
   const int16_t rowGap = screen.theme().listRowGap;
   const int16_t avail = screen.body().height;
   int16_t rowH = static_cast<int16_t>((avail - rowGap * (visibleCount - 1)) / visibleCount);
-  rowH = std::max<int16_t>(38, std::min<int16_t>(52, rowH));
+  rowH = std::max<int16_t>(34, std::min<int16_t>(52, rowH));
 
   fui::ListProps list;
   list.items = rows;

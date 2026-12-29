@@ -98,7 +98,8 @@ struct InGameMenuModel {
 };
 
 enum class SettingRow : uint8_t {
-  Orientation = 0,
+  Scope = 0,
+  Orientation,
   RefreshMode,
   SpiClock,
   DitherMode,
@@ -118,6 +119,8 @@ struct SettingsModel {
   bool pulseSupported = false;
   bool highSpiSupported = false;
   bool fromGame = false;
+  bool perGameScope = false;
+  einkboy::GameVideoOverrides gameOverrides{};
   int selected = 0;
 };
 

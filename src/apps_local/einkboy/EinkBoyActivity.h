@@ -100,6 +100,7 @@ class EinkBoyActivity final : public Activity {
   static constexpr uint64_t PULSE_IDLE_SETTLE_US = 350000ULL;
   static constexpr uint64_t AUTOSAVE_PERIOD_US = 60000000ULL;
   static constexpr uint64_t CLEAN_PERIOD_US = 60000000ULL;
+  static constexpr uint64_t SCENE_CLEAN_COOLDOWN_US = 1500000ULL;
   static constexpr uint8_t MAX_CATCH_UP_FRAMES = 4;
   static constexpr uint32_t DRAW_LEAD_US = static_cast<uint32_t>(3 * EMULATION_FRAME_PERIOD_US);
   static constexpr uint32_t MIN_CONSUME_PERIOD_US = 30000U;
@@ -129,6 +130,9 @@ class EinkBoyActivity final : public Activity {
 
   // Active settings (loaded for the current profile: DMG vs CGB).
   einkboy::Settings settings;
+  einkboy::Settings globalSettings;
+  einkboy::GameVideoOverrides gameVideoOverrides{};
+  bool settingsScopePerGame = false;
   bool settingsForCgb = false;
 
   // Toybox screen interaction buffer (used for all non-Playing views).
@@ -199,6 +203,7 @@ class EinkBoyActivity final : public Activity {
   uint64_t nextDisplayUs = 0;
   uint64_t nextAutosaveUs = 0;
   uint64_t nextCleanUs = 0;
+  uint64_t lastSceneCleanUs = 0;
   uint64_t nextPerfLogUs = 0;
   std::atomic<uint32_t> perfEmuFrames{0};
   uint32_t perfDrawCount = 0;
@@ -228,6 +233,8 @@ class EinkBoyActivity final : public Activity {
   void rebuildVisibleGames();
   void loadSettingsProfile(bool cgbProfile);
   bool saveSettingsProfile(bool cgbProfile) const;
+  void loadGameVideoOverrides();
+  bool saveGameVideoOverrides() const;
   bool isFavorite(const std::string& path) const;
   void toggleFavorite(const std::string& path);
   void recordRecent(const std::string& path);
@@ -284,7 +291,7 @@ class EinkBoyActivity final : public Activity {
   void publishCompletedFrame();
   enum class DrawStatus : uint8_t { Drawn, Unchanged, NoFrame };
   void releaseRenderedFrame();
-  DrawStatus drawGameFrame(bool forceRedraw);
+  DrawStatus drawGameFrame(bool forceRedraw, bool* sceneChangedOut = nullptr);
   void drawGameControls();
 
   static uint8_t romRead(gb_s* state, uint_fast32_t addr);
