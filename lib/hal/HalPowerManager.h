@@ -19,6 +19,9 @@ class HalPowerManager {
 
   mutable int _batteryCachedPercent = 0;         // Last read battery percentage (0-100)
   mutable unsigned long _batteryLastPollMs = 0;  // Timestamp of last battery read in milliseconds
+  mutable bool _batteryPollStarted = false;      // Zero percent and millis() == 0 are valid samples.
+  mutable bool _adcPowerStateKnown = false;
+  mutable bool _adcPowerState = false;
 
   enum LockMode { None, NormalSpeed };
   LockMode currentLockMode = None;

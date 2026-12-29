@@ -206,7 +206,7 @@ uint16_t HalPowerManager::getBatteryPercentage() const {
   static const BatteryMonitor battery;
   if (BoardConfig::ACTIVE.batteryGauge.gaugeAddr != 0) {
     const unsigned long now = millis();
-    if (_batteryLastPollMs != 0 && (now - _batteryLastPollMs) < BATTERY_POLL_MS) {
+    if (_batteryPollStarted && (now - _batteryLastPollMs) < BATTERY_POLL_MS) {
       return _batteryCachedPercent;
     }
 
@@ -216,15 +216,39 @@ uint16_t HalPowerManager::getBatteryPercentage() const {
       return _batteryCachedPercent;
     }
     _batteryCachedPercent = percent;
+    _batteryPollStarted = true;
     return _batteryCachedPercent;
   }
 
-  // smooth the battery %.
-  if (_batteryCachedPercent == 0) {
-    _batteryCachedPercent = 10 * battery.readPercentage();
+  // Charging raises terminal voltage; don't average samples across a known
+  // change in power state. Read charge/voltage together if STAT is available;
+  // otherwise use a dedicated USB-detect pin, never an unsupported false.
+  bool powerStateKnown = false;
+  bool powerState = false;
+  uint16_t percent = 0;
+  if (BoardConfig::ACTIVE.batteryAdc >= 0 && BoardConfig::ACTIVE.batteryChargeStatus >= 0) {
+    const auto status = battery.readStatus();
+    if (!status.percentageKnown) return _batteryCachedPercent / 10;
+    percent = status.percentage;
+    powerStateKnown = status.chargingKnown;
+    powerState = status.charging;
   } else {
-    _batteryCachedPercent = (_batteryCachedPercent * 9 + battery.readPercentage() * 10) / 10;
+    percent = battery.readPercentage();
+    if (BoardConfig::ACTIVE.batteryAdc >= 0 && BoardConfig::ACTIVE.usbDetect >= 0) {
+      powerState = battery.isExternalPowerPresent(&powerStateKnown);
+    }
   }
+  const bool powerStateChanged = powerStateKnown && _adcPowerStateKnown && powerState != _adcPowerState;
+  if (powerStateKnown) {
+    _adcPowerState = powerState;
+    _adcPowerStateKnown = true;
+  }
+  if (!_batteryPollStarted || powerStateChanged) {
+    _batteryCachedPercent = 10 * percent;
+  } else {
+    _batteryCachedPercent = (_batteryCachedPercent * 9 + percent * 10) / 10;
+  }
+  _batteryPollStarted = true;
   return _batteryCachedPercent / 10;
 }
 
