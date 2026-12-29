@@ -23,6 +23,8 @@
 #include <cstring>
 #include <ctime>
 
+#include "../../DevMode.h"
+#include "../../activities/network/WifiSelectionActivity.h"
 #include "../../activities/util/KeyboardEntryActivity.h"
 #include "../../components/UITheme.h"
 #include "../../network/HttpDownloader.h"
@@ -773,6 +775,20 @@ m3ApiRawFunction(host_net_is_connected) {
   m3ApiReturn(app->ensureWifi() ? 1 : 0);
 }
 
+m3ApiRawFunction(host_net_connect) {
+  m3ApiReturnType(int32_t);
+  auto* app = hostOf(runtime);
+  if (!app->manifest().permNetwork) m3ApiReturn(-1);
+  m3ApiReturn(app->requestWifiConnect());
+}
+
+m3ApiRawFunction(host_net_poll) {
+  m3ApiReturnType(int32_t);
+  auto* app = hostOf(runtime);
+  if (!app->manifest().permNetwork) m3ApiReturn(-1);
+  m3ApiReturn(app->pollWifiConnect());
+}
+
 m3ApiRawFunction(host_net_last_status) {
   m3ApiReturnType(int32_t);
   auto* app = hostOf(runtime);
@@ -1072,6 +1088,8 @@ M3Result linkXSlateApi(IM3Module mod) {
   if ((r = link("sys_imu_accel", "i(i)", host_sys_imu_accel))) return r;
 
   if ((r = link("net_is_connected", "i()", host_net_is_connected))) return r;
+  if ((r = link("net_connect", "i()", host_net_connect))) return r;
+  if ((r = link("net_poll", "i()", host_net_poll))) return r;
   if ((r = link("net_last_status", "i()", host_net_last_status))) return r;
   if ((r = link("net_http_get", "i(iii)", host_net_http_get))) return r;
   if ((r = link("net_download_file", "i(ii)", host_net_download_file))) return r;
@@ -1106,9 +1124,41 @@ WasmAppActivity::WasmAppActivity(GfxRenderer& renderer, MappedInputManager& mapp
 
 WasmAppActivity::~WasmAppActivity() { teardownWasm(); }
 
+void WasmAppActivity::releaseAppWifi() {
+  wifiLease_.reset();
+  if (wifiOwnedByApp_) {
+    wifiOwnedByApp_ = false;
+    if (!devmode::holdsRadio()) {
+      if (WiFi.status() == WL_CONNECTED) WiFi.disconnect(true);
+      WiFi.mode(WIFI_OFF);
+    }
+  }
+}
+
+int32_t WasmAppActivity::requestWifiConnect() {
+  if (!manifest_.permNetwork || linkActive_) return -1;
+  if (WiFi.status() == WL_CONNECTED) {
+    wifiState_ = 0;
+    return 1;
+  }
+  if (wifiOpen_ || wifiPendingOpen_) return 0;
+  wifiState_ = 0;
+  wifiPendingOpen_ = true;
+  return 0;
+}
+
+int32_t WasmAppActivity::pollWifiConnect() {
+  if (wifiPendingOpen_ || wifiOpen_) return 0;
+  if (wifiState_ == 0) return WiFi.status() == WL_CONNECTED ? 1 : 0;
+  const int32_t st = wifiState_;
+  wifiState_ = 0;
+  return st;
+}
+
 bool WasmAppActivity::ensureWifi() {
   if (WiFi.status() == WL_CONNECTED) return true;
-  if (!wifiPolicy_.mayJoin(loopHasInput_, linkActive_, millis())) return false;
+  if (wifiOpen_ || wifiPendingOpen_) return false;
+  if (!wifiPolicy_.mayJoin(inAppLoop_, linkActive_, millis())) return false;
 
   wifiLease_.reset();
   GUI.drawPopup(renderer, tr(STR_CONNECTING_SAVED_WIFI));
@@ -1121,13 +1171,16 @@ bool WasmAppActivity::ensureWifi() {
   if (!connected) {
     wifiLease_.reset();
     LOG_ERR(kLogTag, "[%s] Wi-Fi join failed: %s", manifest_.id.c_str(), message.c_str());
+    // Fall back to the system Wi-Fi selection screen (launched outside RenderLock).
+    wifiState_ = 0;
+    wifiPendingOpen_ = true;
   }
   return connected;
 }
 
 int32_t WasmAppActivity::linkStart(const uint16_t gameId) {
   linkStop();
-  wifiLease_.reset();  // a match needs the radio off the router's channel
+  releaseAppWifi();  // a match needs the radio off the router's channel
   linkRadio_ = makeUniqueNoThrow<linkplay::Radio>();
   linkSession_ = makeUniqueNoThrow<linkplay::Session>();
   if (!linkRadio_ || !linkSession_ || !linkRadio_->begin()) {
@@ -1392,7 +1445,7 @@ void WasmAppActivity::teardownWasm() {
     imuActive_ = false;
   }
   linkStop();
-  wifiLease_.reset();
+  releaseAppWifi();
   running_ = false;
   fnInit_ = nullptr;
   fnLoop_ = nullptr;
@@ -1494,13 +1547,16 @@ void WasmAppActivity::loop() {
 
   bool shouldLeave = false;
   bool shouldOpenKb = false;
+  bool shouldOpenWifi = false;
   {
     RenderLock lock(blockForLock ? RenderLock::Mode::Blocking : RenderLock::Mode::Try);
     if (!lock.ownsLock()) return;
 
-    loopHasInput_ = hasInput || hasTouch;
-    const M3Result res = m3_CallV(fnLoop_, static_cast<uint32_t>(millis()));
-    loopHasInput_ = false;
+    const uint32_t nowMs = static_cast<uint32_t>(millis());
+    if (hasInput || hasTouch) wifiPolicy_.noteInput(nowMs);
+    inAppLoop_ = true;
+    const M3Result res = m3_CallV(fnLoop_, nowMs);
+    inAppLoop_ = false;
     if (res) {
       setError("RUNTIME TRAP", res);
       requestUpdate();
@@ -1509,6 +1565,8 @@ void WasmAppActivity::loop() {
     shouldLeave = leaveRequested_;
     shouldOpenKb = kbPendingOpen_;
     kbPendingOpen_ = false;
+    shouldOpenWifi = wifiPendingOpen_;
+    wifiPendingOpen_ = false;
   }
 
   if (shouldLeave) {
@@ -1533,6 +1591,31 @@ void WasmAppActivity::loop() {
           }
           requestUpdate();
         });
+    return;
+  }
+  if (shouldOpenWifi) {
+    if (WiFi.status() == WL_CONNECTED) {
+      wifiState_ = 1;
+      requestUpdate();
+    } else {
+      auto wifi = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput);
+      if (!wifi) {
+        LOG_ERR(kLogTag, "[%s] OOM launching WifiSelectionActivity", manifest_.id.c_str());
+        wifiState_ = -1;
+        wifiPolicy_.joinFinished(false, millis());
+        requestUpdate();
+      } else {
+        wifiOpen_ = true;
+        startActivityForResult(std::move(wifi), [this](const ActivityResult& result) {
+          wifiOpen_ = false;
+          const bool connected = !result.isCancelled && WiFi.status() == WL_CONNECTED;
+          if (connected) wifiOwnedByApp_ = true;
+          wifiState_ = connected ? 1 : -1;
+          wifiPolicy_.joinFinished(connected, millis());
+          requestUpdate();
+        });
+      }
+    }
   }
 }
 

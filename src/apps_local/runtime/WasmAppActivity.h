@@ -67,6 +67,10 @@ class WasmAppActivity final : public Activity {
   int32_t requestKeyboard(const char* title, const char* initial, int32_t maxLen, int32_t inputType);
   int32_t pollKeyboard(char* out, int32_t cap);
 
+  // System Wi-Fi selection modal helpers (launched outside RenderLock).
+  int32_t requestWifiConnect();
+  int32_t pollWifiConnect();
+
   // IMU accelerometer lifecycle helpers (auto-slept on app exit).
   int32_t setImuEnabled(bool on);
   int32_t readImuAccelMg(int32_t out3[3]) const;
@@ -90,6 +94,7 @@ class WasmAppActivity final : public Activity {
   void pushTouchSample(int16_t x, int16_t y, uint8_t flags);
 
   bool loadAndInitWasm();
+  void releaseAppWifi();
   void teardownWasm();
   void setError(const char* stage, const char* detail);
   void renderErrorScreen();
@@ -115,9 +120,13 @@ class WasmAppActivity final : public Activity {
   std::unique_ptr<linkplay::Radio> linkRadio_;
   std::unique_ptr<linkplay::Session> linkSession_;
 
-  bool loopHasInput_ = false;
+  bool inAppLoop_ = false;
   xapp::WifiJoinPolicy wifiPolicy_;
   std::unique_ptr<live::engine::RadioLease> wifiLease_;
+  bool wifiPendingOpen_ = false;
+  bool wifiOpen_ = false;
+  bool wifiOwnedByApp_ = false;
+  int32_t wifiState_ = 0;  // 0=idle/pending, 1=connected, -1=cancelled/failed
 
   bool kbPendingOpen_ = false;
   bool kbOpen_ = false;

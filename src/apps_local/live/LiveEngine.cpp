@@ -120,12 +120,19 @@ bool joinWifi(std::string& message) {
   }
 
   WIFI_STORE.loadFromFile();
-  const std::string ssid = WIFI_STORE.getLastConnectedSsid();
+  std::string ssid = WIFI_STORE.getLastConnectedSsid();
+  std::optional<WifiCredential> credential;
+  if (!ssid.empty()) {
+    credential = WIFI_STORE.findCredential(ssid);
+  }
+  if (!credential.has_value() && WIFI_STORE.getCredentialCount() > 0) {
+    credential = WIFI_STORE.getCredentialAt(0);
+    if (credential.has_value()) ssid = credential->ssid;
+  }
   if (ssid.empty()) {
     message = "This reader has no Wi-Fi network saved. Connect it once from Settings.";
     return false;
   }
-  const auto credential = WIFI_STORE.findCredential(ssid);
   if (!credential.has_value()) {
     message = "The saved Wi-Fi password for this network is gone. Connect it again from Settings.";
     return false;
@@ -137,7 +144,10 @@ bool joinWifi(std::string& message) {
   devmode::pause();
   yieldedDevMode = true;
 
+  WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
   WiFi.begin(ssid.c_str(), credential->password.empty() ? nullptr : credential->password.c_str());
   broughtRadioUp = true;
   const unsigned long deadline = millis() + kJoinTimeoutMs;

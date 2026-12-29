@@ -24,7 +24,9 @@
 #include <ctime>
 #include <vector>
 
+#include "../../DevMode.h"
 #include "../../HapticFeedback.h"
+#include "../../activities/network/WifiSelectionActivity.h"
 #include "../../activities/util/KeyboardEntryActivity.h"
 #include "../../components/UITheme.h"
 #include "../../components/UiAppHelpers.h"
@@ -328,7 +330,7 @@ class DessenAppActivity::HostServices final : public dessen::Services {
 
   int wifiConnectStart() override {
     if (!owner_.manifest().permNetwork) return DSN_ERR_DENIED;
-    return owner_.ensureWifi() ? 0 : DSN_ERR_IO;
+    return owner_.startWifiConnect();
   }
 
   int netStart(const char* req, const uint32_t reqLen, const uint8_t* body, const uint32_t bodyLen, uint8_t* resp,
@@ -403,7 +405,7 @@ class DessenAppActivity::HostServices final : public dessen::Services {
     return owner_.startTextInput(prompt, "", out, cap, DSN_XS_KB_TEXT);
   }
 
-  int poll() override { return owner_.pollTextInput(); }
+  int poll() override { return owner_.pollAsyncOp(); }
 
   uint32_t millisNow() override { return static_cast<uint32_t>(millis()); }
   bool xsHasTouchSample() override { return owner_.hasPendingTouch(); }
@@ -567,9 +569,39 @@ std::unique_ptr<Activity> DessenAppActivity::create(GfxRenderer& renderer, Mappe
   return makeUniqueNoThrow<DessenAppActivity>(renderer, mappedInput, manifest);
 }
 
+void DessenAppActivity::releaseAppWifi() {
+  wifiLease_.reset();
+  if (wifiOwnedByApp_) {
+    wifiOwnedByApp_ = false;
+    if (!devmode::holdsRadio()) {
+      if (WiFi.status() == WL_CONNECTED) WiFi.disconnect(true);
+      WiFi.mode(WIFI_OFF);
+    }
+  }
+}
+
+int DessenAppActivity::startWifiConnect() {
+  if (WiFi.status() == WL_CONNECTED) return 0;
+  if (!wifiPolicy_.mayJoin(inAppLoop_, linkActive_, millis())) return DSN_ERR_IO;
+  if (kbOpen_ || kbPendingOpen_ || wifiOpen_ || wifiPendingOpen_) return DSN_ERR_UNAVAILABLE;
+  wifiState_ = 0;
+  wifiPendingOpen_ = true;
+  return dessen::kPending;
+}
+
+int DessenAppActivity::pollAsyncOp() {
+  if (wifiPendingOpen_ || wifiOpen_) return dessen::kPending;
+  if (wifiState_ != 0) {
+    const int32_t st = wifiState_;
+    wifiState_ = 0;
+    return st > 0 ? 0 : DSN_ERR_CANCELLED;
+  }
+  return pollTextInput();
+}
+
 bool DessenAppActivity::ensureWifi() {
   if (WiFi.status() == WL_CONNECTED) return true;
-  if (!wifiPolicy_.mayJoin(loopHasInput_, linkActive_, millis())) return false;
+  if (!wifiPolicy_.mayJoin(inAppLoop_, linkActive_, millis())) return false;
 
   wifiLease_.reset();
   GUI.drawPopup(renderer, tr(STR_CONNECTING_SAVED_WIFI));
@@ -631,7 +663,7 @@ int DessenAppActivity::pollTextInput() {
 
 int DessenAppActivity::linkStart(const uint16_t gameId) {
   linkStop();
-  wifiLease_.reset();
+  releaseAppWifi();
   linkRadio_ = makeUniqueNoThrow<linkplay::Radio>();
   linkSession_ = makeUniqueNoThrow<linkplay::Session>();
   if (!linkRadio_ || !linkSession_ || !linkRadio_->begin()) {
@@ -807,7 +839,7 @@ void DessenAppActivity::teardownDessen() {
     imuActive_ = false;
   }
   linkStop();
-  wifiLease_.reset();
+  releaseAppWifi();
   host_.setServices(nullptr);
   services_.reset();
   running_ = false;
@@ -983,6 +1015,7 @@ void DessenAppActivity::loop() {
 
   bool shouldLeave = false;
   bool shouldOpenKb = false;
+  bool shouldOpenWifi = false;
   {
     RenderLock lock(RenderLock::Mode::Try);
     if (!lock.ownsLock()) return;
@@ -1002,7 +1035,8 @@ void DessenAppActivity::loop() {
     }
 
     const fui::InputSnapshot emptySnap{};
-    loopHasInput_ = input.valid || hasPendingTouch();
+    if (input.valid || hasPendingTouch()) wifiPolicy_.noteInput(static_cast<uint32_t>(millis()));
+    inAppLoop_ = true;
     for (int slice = 0; slice < kMaxLoopSlices; ++slice) {
       const bool first = (slice == 0);
       if (first && input.sideways) host_.markSideways();
@@ -1027,11 +1061,13 @@ void DessenAppActivity::loop() {
         requestUpdate(true);
         break;
       }
-      if (st != dessen::State::Running || kbPendingOpen_) break;
+      if (st != dessen::State::Running || kbPendingOpen_ || wifiPendingOpen_) break;
     }
-    loopHasInput_ = false;
+    inAppLoop_ = false;
     shouldOpenKb = kbPendingOpen_;
     kbPendingOpen_ = false;
+    shouldOpenWifi = wifiPendingOpen_;
+    wifiPendingOpen_ = false;
   }
 
   if (shouldLeave) {
@@ -1059,6 +1095,31 @@ void DessenAppActivity::loop() {
         kbResult_ = std::get<KeyboardResult>(result.data).text;
       }
     });
+    return;
+  }
+  if (shouldOpenWifi) {
+    if (WiFi.status() == WL_CONNECTED) {
+      wifiState_ = 1;
+      requestUpdate();
+    } else {
+      auto wifi = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput);
+      if (!wifi) {
+        LOG_ERR(kLogTag, "[%s] OOM launching WifiSelectionActivity", manifest_.id.c_str());
+        wifiState_ = -1;
+        wifiPolicy_.joinFinished(false, millis());
+        requestUpdate();
+      } else {
+        wifiOpen_ = true;
+        startActivityForResult(std::move(wifi), [this](const ActivityResult& result) {
+          wifiOpen_ = false;
+          const bool connected = !result.isCancelled && WiFi.status() == WL_CONNECTED;
+          if (connected) wifiOwnedByApp_ = true;
+          wifiState_ = connected ? 1 : -1;
+          wifiPolicy_.joinFinished(connected, millis());
+          requestUpdate();
+        });
+      }
+    }
   }
 }
 

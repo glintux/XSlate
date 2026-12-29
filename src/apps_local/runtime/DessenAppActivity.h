@@ -50,6 +50,8 @@ class DessenAppActivity final : public Activity {
   void setPreventSleep(const bool on) { preventSleep_ = on && manifest_.permPreventSleep; }
   void setBackButtonRect(const freeink::ui::Rect& rect) { backButtonRect_ = rect; }
   bool ensureWifi();
+  int startWifiConnect();
+  int pollAsyncOp();
 
   // Touch sample ring buffer consumer invoked by HostServices::xsTouchPop.
   bool hasPendingTouch() const;
@@ -93,6 +95,7 @@ class DessenAppActivity final : public Activity {
 
   void pushTouchSample(int16_t x, int16_t y, uint16_t flags);
   bool loadAndInitDessen();
+  void releaseAppWifi();
   void teardownDessen();
   void setError(const char* stage, const char* detail);
   void renderErrorScreen();
@@ -113,9 +116,13 @@ class DessenAppActivity final : public Activity {
   std::unique_ptr<linkplay::Radio> linkRadio_;
   std::unique_ptr<linkplay::Session> linkSession_;
 
-  bool loopHasInput_ = false;
+  bool inAppLoop_ = false;
   xapp::WifiJoinPolicy wifiPolicy_;
   std::unique_ptr<live::engine::RadioLease> wifiLease_;
+  bool wifiPendingOpen_ = false;
+  bool wifiOpen_ = false;
+  bool wifiOwnedByApp_ = false;
+  int32_t wifiState_ = 0;  // 0=idle/pending, 1=connected, -1=cancelled/failed
 
   std::atomic<bool> needsDisplay_{false};
   uint8_t pendingRefreshMode_ = DSN_REFRESH_DEFAULT;

@@ -2593,6 +2593,8 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
                              bodyWidth);
     }
   }
+  // Refresh after page->render() so images decoded on first visit populate their .pxc path.
+  currentPageImagePxcPath = page->firstImagePxcPath();
   renderStatusBar();
   const auto tBwRender = millis();
 
@@ -3862,7 +3864,8 @@ void EpubReaderActivity::applyReaderTextSettings() {
 void EpubReaderActivity::buildMoreActions() {
   using MA = EpubReaderMenuActivity::MenuAction;
   EpubReaderMenuActivity::buildMenuItems(moreItems, !currentPageFootnotes.empty(), !cachedBookmarks.empty(),
-                                         CLIPPINGS.hasClippings(), bookSettings.enabled);
+                                         CLIPPINGS.hasClippings(), bookSettings.enabled,
+                                         !currentPageImagePxcPath.empty());
   moreItems.erase(std::remove_if(moreItems.begin(), moreItems.end(),
                                  [](const auto& item) {
                                    return item.action == MA::SELECT_CHAPTER || item.action == MA::TEXT_SETTINGS;
