@@ -1,5 +1,6 @@
 #include "Txt.h"
 
+#include <CoverCacheWriter.h>
 #include <Epub/BookMetadataCache.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
@@ -49,25 +50,31 @@ bool Txt::convertCoverImageToBmp(const std::string& imagePath, const std::string
   const bool isPng = FsHelpers::hasPngExtension(imagePath);
   if (!isBmp && !isJpg && !isPng) return false;
 
-  HalFile src, dst;
-  if (!Storage.openFileForRead("TXT", imagePath, src) || !Storage.openFileForWrite("TXT", destBmpPath, dst)) {
+  HalFile src;
+  CoverCacheWriter dst("TXT", destBmpPath);
+  if (!Storage.openFileForRead("TXT", imagePath, src)) {
+    return false;
+  }
+  if (!dst.open()) {
+    src.close();
     return false;
   }
 
   bool success = false;
   if (isBmp) {
     uint8_t buf[128];
-    int n;
-    success = true;
-    while ((n = src.read(buf, sizeof(buf))) > 0) {
-      if (dst.write(buf, n) != static_cast<size_t>(n)) {
+    const size_t sourceSize = src.size();
+    size_t copied = 0;
+    success = sourceSize > 0;
+    while (success && copied < sourceSize) {
+      const int n = src.read(buf, sizeof(buf));
+      if (n <= 0 || dst.write(buf, n) != static_cast<size_t>(n)) {
         success = false;
         break;
       }
+      copied += static_cast<size_t>(n);
     }
-    if (n < 0) {
-      success = false;
-    }
+    success = success && copied == sourceSize;
   } else if (thumbHeight > 0) {
     const int targetWidth = thumbHeight * 0.6;
     const int targetHeight = thumbHeight;
@@ -84,14 +91,8 @@ bool Txt::convertCoverImageToBmp(const std::string& imagePath, const std::string
     }
   }
 
-  src.close();
-  dst.close();
-
-  if (!success) {
-    Storage.remove(destBmpPath.c_str());
-  }
-
-  return success;
+  const bool sourceClosed = src.close();
+  return dst.publish(success && sourceClosed);
 }
 
 bool Txt::streamTxtToHtml(const std::string& filepath, Print& out) {

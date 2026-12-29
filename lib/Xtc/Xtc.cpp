@@ -8,6 +8,7 @@
 #include "Xtc.h"
 
 #include <Bitmap.h>
+#include <CoverCacheWriter.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <freertos/FreeRTOS.h>
@@ -180,18 +181,20 @@ bool Xtc::generateCoverBmp() const {
 
   // Load first page (cover)
   size_t bytesRead = const_cast<xtc::XtcParser*>(parser.get())->loadPage(0, pageBuffer, bitmapSize);
-  if (bytesRead == 0) {
+  if (bytesRead != bitmapSize) {
     LOG_ERR("XTC", "Failed to load cover page");
     return false;
   }
 
   // Create BMP file
-  HalFile coverBmp;
-  if (!Storage.openFileForWrite("XTC", getCoverBmpPath(), coverBmp)) {
+  const std::string coverPath = getCoverBmpPath();
+  CoverCacheWriter coverBmp("XTC", coverPath);
+  if (!coverBmp.open()) {
     LOG_DBG("XTC", "Failed to create cover BMP file");
     return false;
   }
 
+  bool success = true;
   if (bitDepth == 2) {
     // XTH 2-bit mode: preserve all 4 gray levels in a 2-bit BMP so the sleep
     // screen's grayscale pass can render them (a 1-bit cover would silently
@@ -219,7 +222,7 @@ bool Xtc::generateCoverBmp() const {
     memcpy(hdr + 18, &pageInfo.width, 2);  // biWidth (upper bytes stay 0)
     memcpy(hdr + 22, &topDownHeight, 4);   // negative biHeight = top-down
     memcpy(hdr + 34, &imageSize, 4);
-    coverBmp.write(hdr, sizeof(hdr));
+    success = coverBmp.write(hdr, sizeof(hdr)) == sizeof(hdr);
 
     const size_t colBytes = (pageInfo.height + 7) / 8;  // Bytes per column
     const size_t planeSize = static_cast<size_t>(pageInfo.width) * colBytes;
@@ -228,7 +231,7 @@ bool Xtc::generateCoverBmp() const {
 
     // XTH value -> BMP palette index (palette: 0=black, 1=dark, 2=light, 3=white)
     static constexpr uint8_t kXthToBmp[4] = {3, 1, 2, 0};
-    for (uint16_t y = 0; y < pageInfo.height; y++) {
+    for (uint16_t y = 0; success && y < pageInfo.height; y++) {
       memset(rowBuffer, 0x00, rowSize2);
 
       for (uint16_t x = 0; x < pageInfo.width; x++) {
@@ -247,33 +250,34 @@ bool Xtc::generateCoverBmp() const {
       }
 
       // Row buffer is rowSize2 bytes and zero-padded, write it whole
-      coverBmp.write(rowBuffer, rowSize2);
+      success = coverBmp.write(rowBuffer, rowSize2) == rowSize2;
     }
 
   } else {
     // Write 1-bit BMP header (top-down row order)
     BmpHeader bmpHeader;
     createBmpHeader(&bmpHeader, pageInfo.width, pageInfo.height, BmpRowOrder::TopDown);
-    coverBmp.write(reinterpret_cast<const uint8_t*>(&bmpHeader), sizeof(bmpHeader));
+    success = coverBmp.write(reinterpret_cast<const uint8_t*>(&bmpHeader), sizeof(bmpHeader)) == sizeof(bmpHeader);
 
     const uint32_t rowSize = ((pageInfo.width + 31) / 32) * 4;
     // 1-bit source: write directly with proper padding
     const size_t srcRowSize = (pageInfo.width + 7) / 8;
 
-    for (uint16_t y = 0; y < pageInfo.height; y++) {
+    for (uint16_t y = 0; success && y < pageInfo.height; y++) {
       // Write source row
-      coverBmp.write(pageBuffer + y * srcRowSize, srcRowSize);
+      success = coverBmp.write(pageBuffer + y * srcRowSize, srcRowSize) == srcRowSize;
 
       // Pad to 4-byte boundary
       uint8_t padding[4] = {0, 0, 0, 0};
       size_t paddingSize = rowSize - srcRowSize;
-      if (paddingSize > 0) {
-        coverBmp.write(padding, paddingSize);
+      if (success && paddingSize > 0) {
+        success = coverBmp.write(padding, paddingSize) == paddingSize;
       }
     }
   }
-  LOG_DBG("XTC", "Generated cover BMP: %s", getCoverBmpPath().c_str());
-  return true;
+  const bool published = coverBmp.publish(success);
+  if (published) LOG_DBG("XTC", "Generated cover BMP: %s", coverPath.c_str());
+  return published;
 }
 
 std::string Xtc::getThumbBmpPath() const { return cachePath + "/thumb_[HEIGHT].bmp"; }

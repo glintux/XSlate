@@ -1,6 +1,7 @@
 #include "Epub.h"
 
 #include <BitmapHelpers.h>
+#include <CoverCacheWriter.h>
 #include <FsHelpers.h>
 #include <GifImageLayout.h>
 #include <GifLimitedWriter.h>
@@ -971,22 +972,19 @@ bool Epub::generateCoverBmp(bool cropped, bool originalThresholds) const {
       return false;
     }
 
-    HalFile coverBmp;
-    if (!Storage.openFileForWrite("EBP", getCoverBmpPath(cropped, originalThresholds), coverBmp)) {
+    CoverCacheWriter coverBmp("EBP", getCoverBmpPath(cropped, originalThresholds));
+    if (!coverBmp.open()) {
+      coverJpg.close();
+      Storage.remove(coverJpgTempPath.c_str());
       return false;
     }
     const bool success = JpegToBmpConverter::jpegFileToBmpStream(coverJpg, coverBmp, cropped, originalThresholds);
-    // Explicitly close() files before calling Storage.remove()
-    coverJpg.close();
-    coverBmp.close();
+    // Explicitly close() source before calling Storage.remove()
+    const bool sourceClosed = coverJpg.close();
     Storage.remove(coverJpgTempPath.c_str());
-
-    if (!success) {
-      LOG_ERR("EBP", "Failed to generate BMP from cover image");
-      Storage.remove(getCoverBmpPath(cropped, originalThresholds).c_str());
-    }
-    LOG_DBG("EBP", "Generated BMP from JPG cover image, success: %s", success ? "yes" : "no");
-    return success;
+    const bool published = coverBmp.publish(success && sourceClosed);
+    LOG_DBG("EBP", "Generated BMP from JPG cover image, success: %s", published ? "yes" : "no");
+    return published;
   }
 
   if (FsHelpers::hasPngExtension(coverImageHref)) {
@@ -1000,22 +998,19 @@ bool Epub::generateCoverBmp(bool cropped, bool originalThresholds) const {
       return false;
     }
 
-    HalFile coverBmp;
-    if (!Storage.openFileForWrite("EBP", getCoverBmpPath(cropped, originalThresholds), coverBmp)) {
+    CoverCacheWriter coverBmp("EBP", getCoverBmpPath(cropped, originalThresholds));
+    if (!coverBmp.open()) {
+      coverPng.close();
+      Storage.remove(coverPngTempPath.c_str());
       return false;
     }
     const bool success = PngToBmpConverter::pngFileToBmpStream(coverPng, coverBmp, cropped, originalThresholds);
-    // Explicitly close() files before calling Storage.remove()
-    coverPng.close();
-    coverBmp.close();
+    // Explicitly close() source before calling Storage.remove()
+    const bool sourceClosed = coverPng.close();
     Storage.remove(coverPngTempPath.c_str());
-
-    if (!success) {
-      LOG_ERR("EBP", "Failed to generate BMP from PNG cover image");
-      Storage.remove(getCoverBmpPath(cropped, originalThresholds).c_str());
-    }
-    LOG_DBG("EBP", "Generated BMP from PNG cover image, success: %s", success ? "yes" : "no");
-    return success;
+    const bool published = coverBmp.publish(success && sourceClosed);
+    LOG_DBG("EBP", "Generated BMP from PNG cover image, success: %s", published ? "yes" : "no");
+    return published;
   }
 
   if (FsHelpers::hasGifExtension(coverImageHref)) {
