@@ -154,6 +154,11 @@ class Services {
   virtual int xsLinkSay(uint8_t) { return 0; }
   virtual int xsLinkTakeSay() { return -1; }
   virtual void xsLinkStop() {}
+  virtual int xsWifiRelease() { return -4; }
+  virtual int xsWorkerOpen(const char*, uint32_t) { return -4; }
+  virtual int xsWorkerSend(const uint8_t*, uint32_t) { return -4; }
+  virtual int xsWorkerStep(uint32_t, uint8_t*, uint32_t) { return -4; }
+  virtual int xsWorkerClose() { return -4; }
 
 #ifdef DESSEN_DESKTOP
   // dsn_describe, a desktop call: an app's report of what it drew in `rect`

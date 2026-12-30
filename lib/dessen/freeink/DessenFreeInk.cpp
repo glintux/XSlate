@@ -391,6 +391,29 @@ int svcXsFsSize(FreeInkHost& self, const uint8_t* path, uint32_t pathLen) {
   return s->xsFsSize(pbuf);
 }
 
+int svcXsWorkerOpen(FreeInkHost& self, const uint8_t* path, uint32_t pathLen, uint32_t memKb) {
+  Services* s = svc(self);
+  if (!s) return DSN_ERR_UNAVAILABLE;
+  if (memKb == 0) return DSN_ERR_INVALID;
+  char pbuf[kPathMax + 1];
+  if (!guestPath(path, pathLen, pbuf)) return DSN_ERR_INVALID;
+  return s->xsWorkerOpen(pbuf, memKb);
+}
+
+int svcXsWorkerSend(FreeInkHost& self, const uint8_t* data, uint32_t dataLen) {
+  Services* s = svc(self);
+  if (!s) return DSN_ERR_UNAVAILABLE;
+  if (dataLen > 4096u) return DSN_ERR_TOO_BIG;
+  return s->xsWorkerSend(data, dataLen);
+}
+
+int svcXsWorkerStep(FreeInkHost& self, uint32_t budget, uint8_t* resp, uint32_t respCap) {
+  Services* s = svc(self);
+  if (!s) return DSN_ERR_UNAVAILABLE;
+  if (respCap == 0) return DSN_ERR_INVALID;
+  return s->xsWorkerStep(budget, resp, respCap);
+}
+
 } // namespace
 
 uint32_t FreeInkHost::nextRandom() {

@@ -132,7 +132,15 @@ bool parseManifestJson(const char* json, const size_t len, Manifest& out) {
   }
 
   const uint32_t memKb = doc["memory_kb"] | 256;
-  m.memoryKb = std::clamp<uint32_t>(memKb, 64, 2048);
+  m.memoryKb = std::clamp<uint32_t>(memKb, 64, 4096);
+
+  if (doc["requires"].is<JsonArrayConst>()) {
+    for (const JsonVariantConst v : doc["requires"].as<JsonArrayConst>()) {
+      const char* req = v.as<const char*>();
+      if (!req) continue;
+      if (std::strcmp(req, "psram") == 0) m.requiresPsram = true;
+    }
+  }
 
   if (doc["permissions"].is<JsonArrayConst>()) {
     for (const JsonVariantConst v : doc["permissions"].as<JsonArrayConst>()) {

@@ -124,6 +124,14 @@ class HttpDownloader {
   static bool fetchUrl(const std::string& url, const DataCallback& onData, const FetchOptions& options);
 
   /**
+   * Send an HTTP/HTTPS request with an arbitrary method ("GET", "POST", "PUT")
+   * and optional request body. Streams response bytes to onData on 2xx, or on
+   * 4xx when options.captureErrorBody is true.
+   */
+  static bool sendRequest(const std::string& method, const std::string& url, const uint8_t* body, size_t bodyLen,
+                          const DataCallback& onData, const FetchOptions& options);
+
+  /**
    * POST an application/x-www-form-urlencoded body (e.g. an OAuth token
    * request) and collect the response body (any status) into outResponse,
    * capped at a few KB. Returns true when the response status is 2xx.

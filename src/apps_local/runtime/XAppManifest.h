@@ -36,6 +36,7 @@ struct Manifest {
   bool permPreventSleep = false;
   bool permNetwork = false;
   bool permNearby = false;
+  bool requiresPsram = false;
   std::string entry = "app.wasm";
   std::string icon = "icon32.bin";
   std::vector<RecommendedPlugin> recommendedPlugins;

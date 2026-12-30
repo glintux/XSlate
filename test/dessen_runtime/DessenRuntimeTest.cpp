@@ -14,6 +14,7 @@
 
 #include "HalStorage.h"
 #include "apps_local/runtime/XAppManifest.h"
+#include "network/TrustedRootCAs.h"
 
 namespace {
 
@@ -185,6 +186,11 @@ struct MockServices final : dessen::Services {
     return v;
   }
   void xsLinkStop() override { linkActive = false; }
+  int wifiReleases = 0;
+  int xsWifiRelease() override {
+    ++wifiReleases;
+    return 0;
+  }
 };
 
 std::vector<uint8_t> readFixture() {
@@ -237,7 +243,14 @@ TEST(XAppManifestTest, ParseWasmAndDessenDefaultsAndExtensions) {
 
   const char* clampHigh = R"({"id":"huge","memory_kb":9999})";
   ASSERT_TRUE(xapp::parseManifestJson(clampHigh, std::strlen(clampHigh), m));
-  EXPECT_EQ(m.memoryKb, 2048u);
+  EXPECT_EQ(m.memoryKb, 4096u);
+  EXPECT_FALSE(m.requiresPsram);
+
+  const char* psramJson = R"({"id":"chess-study","runtime":"dessen","memory_kb":512,"requires":["psram"]})";
+  ASSERT_TRUE(xapp::parseManifestJson(psramJson, std::strlen(psramJson), m));
+  EXPECT_TRUE(m.isDessen());
+  EXPECT_EQ(m.memoryKb, 512u);
+  EXPECT_TRUE(m.requiresPsram);
 
   const char* badId = R"({"id":"../escape"})";
   EXPECT_FALSE(xapp::parseManifestJson(badId, std::strlen(badId), m));
@@ -361,6 +374,7 @@ TEST(DessenVmTest, RunsAllXSlateExtensionSyscalls) {
   EXPECT_EQ(svc.linkSent, (std::vector<uint8_t>{'M', 'O', 'V', 'E'}));
   EXPECT_EQ(svc.linkSay, 7);
   EXPECT_FALSE(svc.linkActive);
+  EXPECT_EQ(svc.wifiReleases, 1);
 
   bool sawHeaderFill = false;
   bool sawRestoredClip = false;
@@ -373,6 +387,55 @@ TEST(DessenVmTest, RunsAllXSlateExtensionSyscalls) {
   EXPECT_TRUE(sawHeaderFill);
   EXPECT_TRUE(sawRestoredClip);
   EXPECT_TRUE(sawTextInPanelCoords);
+}
+
+TEST(TrustedRootCAsTest, MatchesPinnedHttpsHostsOnly) {
+  EXPECT_EQ(netca::trustedCaForUrl("https://lichess.org/api/account"), netca::kTrustedRootCAs);
+  EXPECT_EQ(netca::trustedCaForUrl("HTTPS://LICHESS.ORG:443/api/account/playing"), netca::kTrustedRootCAs);
+  EXPECT_EQ(netca::trustedCaForUrl("https://github.com/glintux/XSlate-Apps/releases"), netca::kTrustedRootCAs);
+  EXPECT_EQ(netca::trustedCaForUrl("https://raw.githubusercontent.com/glintux/XSlate-Apps/main/catalog.json"),
+            netca::kTrustedRootCAs);
+  EXPECT_EQ(netca::trustedCaForUrl("https://objects.githubusercontent.com/abc"), netca::kTrustedRootCAs);
+  EXPECT_EQ(netca::trustedCaForUrl("https://release-assets.githubusercontent.com/abc"), netca::kTrustedRootCAs);
+
+  EXPECT_EQ(netca::trustedCaForUrl("http://lichess.org/api/account"), nullptr);
+  EXPECT_EQ(netca::trustedCaForUrl("https://evil-lichess.org/api/account"), nullptr);
+  EXPECT_EQ(netca::trustedCaForUrl("https://lichess.org.evil.com/api/account"), nullptr);
+  EXPECT_EQ(netca::trustedCaForUrl("https://example.com/"), nullptr);
+  EXPECT_EQ(netca::trustedCaForUrl("https://calibre.local:8080/opds"), nullptr);
+}
+
+TEST(DessenVmTest, WorkerSyscallsValidateArguments) {
+  alignas(4) uint8_t mem[64 * 1024]{};
+  // Call xs_worker_open("/app/w.dvm", 0) -> expect -1 (DSN_ERR_INVALID)
+  // Store "/app/w.dvm" at guest addr 0x200 (512).
+  const uint32_t header[4] = {DSN_MAGIC, sizeof(mem), 16, DSN_API_VERSION};
+  // 16: li a7, 185 (0x0b900893); li a0, 512 (0x20000513); li a1, 10 (0x00a00593); li a2, 0 (0x00000613); ecall (0x00000073)
+  // 36: li a7, 0 (0x00000893); ecall (0x00000073)  -- exit with a0 = worker_open return
+  const uint32_t code[7] = {
+      0x0b900893u,  // addi a7, x0, 185 (xs_worker_open)
+      0x20000513u,  // addi a0, x0, 512
+      0x00a00593u,  // addi a1, x0, 10
+      0x00000613u,  // addi a2, x0, 0 (mem_kb = 0 -> invalid)
+      0x00000073u,  // ecall
+      0x00000893u,  // addi a7, x0, 0 (exit)
+      0x00000073u,  // ecall
+  };
+  std::memcpy(mem, header, sizeof(header));
+  std::memcpy(mem + 16, code, sizeof(code));
+  std::memcpy(mem + 512, "/app/w.dvm", 10);
+
+  MockServices svc;
+  dessen::FreeInkHost host;
+  host.setServices(&svc);
+  ASSERT_TRUE(host.load(mem, 1024, sizeof(mem)));
+
+  RecordingTarget target;
+  DeviceContext dev;
+  dev.width = 480;
+  dev.height = 800;
+  EXPECT_EQ(host.step(target, dev, InputSnapshot{}), dessen::State::Exited);
+  EXPECT_EQ(host.exitCode(), DSN_ERR_INVALID);
 }
 
 }  // namespace

@@ -200,6 +200,8 @@ bool AppStoreActivity::parseCatalogFile(const char* path) {
       e.category = xapp::Category::Game;
     }
     e.subcategory = pkg["subcategory"] | "";
+    const char* rt = pkg["runtime"] | "";
+    e.runtime = (std::strcmp(rt, "dessen") == 0) ? xapp::Runtime::Dessen : xapp::Runtime::Wasm;
     e.version = pkg["version"] | "1.0.0";
     e.abi = pkg["abi"] | 1;
     e.author = pkg["author"] | "XSlate";
@@ -207,6 +209,12 @@ bool AppStoreActivity::parseCatalogFile(const char* path) {
     e.downloadUrl = pkg["download_url"] | "";
     e.sha256 = pkg["sha256"] | "";
     e.sizeBytes = pkg["size_bytes"] | 0;
+    if (pkg["requires"].is<JsonArrayConst>()) {
+      for (const JsonVariantConst v : pkg["requires"].as<JsonArrayConst>()) {
+        const char* r = v.as<const char*>();
+        if (r && std::strcmp(r, "psram") == 0) e.requiresPsram = true;
+      }
+    }
     if (pkg["permissions"].is<JsonArrayConst>()) {
       for (const JsonVariantConst v : pkg["permissions"].as<JsonArrayConst>()) {
         const char* p = v.as<const char*>();
@@ -291,6 +299,12 @@ bool AppStoreActivity::installPackageByIndex(const int idx, std::string& errOut)
     errOut = "REQUIRES NEWER XSLATE FIRMWARE.";
     return false;
   }
+#if !defined(BOARD_HAS_PSRAM)
+  if (pkg.requiresPsram) {
+    errOut = "REQUIRES A DEVICE WITH PSRAM.";
+    return false;
+  }
+#endif
 
   Storage.remove(kDownloadTmpPath);
   const auto err = HttpDownloader::downloadToFile(pkg.downloadUrl, kDownloadTmpPath);

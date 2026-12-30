@@ -27,6 +27,7 @@ class SecureHttpClient {
   static inline bool aborted = false;
   void setUserAgent(const char*) {}
   void setInsecure() {}
+  void setCACert(const char*) {}
   void setTimeout(uint32_t) {}
   bool begin(const std::string& value) {
     url = value;

@@ -1,5 +1,8 @@
 #include "Shelf.h"
 
+#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
+#include <Arduino.h>
+#endif
 #include <HalStorage.h>
 #include <Logging.h>
 #include <strings.h>
@@ -417,6 +420,21 @@ bool openItem(const int folder, const int item, GfxRenderer& renderer, MappedInp
     const int sdIdx = item - kFolders[folder].count;
     if (sdIdx >= 0 && static_cast<size_t>(sdIdx) < sdEntries[folder].size()) {
       const auto& manifest = sdEntries[folder][sdIdx].manifest;
+      if (manifest.requiresPsram) {
+#if !defined(BOARD_HAS_PSRAM)
+        LOG_ERR("SHELF", "Refusing to launch %s: requires PSRAM", manifest.id.c_str());
+        openFolderIndex = -1;
+        setOpenTitle(nullptr);
+        return false;
+#elif defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
+        if (!psramFound()) {
+          LOG_ERR("SHELF", "Refusing to launch %s: PSRAM not detected", manifest.id.c_str());
+          openFolderIndex = -1;
+          setOpenTitle(nullptr);
+          return false;
+        }
+#endif
+      }
       activity = manifest.isDessen() ? DessenAppActivity::create(renderer, mappedInput, manifest)
                                      : WasmAppActivity::create(renderer, mappedInput, manifest);
     }

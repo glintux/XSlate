@@ -46,7 +46,14 @@ namespace {
 namespace fui = freeink::ui;
 constexpr char kLogTag[] = "DESSEN";
 constexpr size_t kMinGuestMemBytes = 64u * 1024u;
+#ifdef BOARD_HAS_PSRAM
+constexpr size_t kMaxGuestMemBytes = 4u * 1024u * 1024u;
+#else
 constexpr size_t kMaxGuestMemBytes = 2u * 1024u * 1024u;
+#endif
+constexpr size_t kMaxWorkerMemBytes = 4u * 1024u * 1024u;
+constexpr size_t kWorkerStdinCap = 4096u;
+constexpr size_t kWorkerStdoutCap = 8192u;
 constexpr size_t kGuestHeadroomBytes = 64u * 1024u;
 constexpr size_t kMaxAppDataFileBytes = 512u * 1024u;
 constexpr size_t kMaxHttpResponseBytes = 32u * 1024u;
@@ -335,8 +342,6 @@ class DessenAppActivity::HostServices final : public dessen::Services {
 
   int netStart(const char* req, const uint32_t reqLen, const uint8_t* body, const uint32_t bodyLen, uint8_t* resp,
                const uint32_t respCap) override {
-    (void)body;
-    (void)bodyLen;
     if (!owner_.manifest().permNetwork) return DSN_ERR_DENIED;
     if (WiFi.status() != WL_CONNECTED) return DSN_ERR_IO;
     if (respCap < 4) return DSN_ERR_TOO_BIG;
@@ -345,7 +350,7 @@ class DessenAppActivity::HostServices final : public dessen::Services {
     std::string url;
     std::vector<HttpDownloader::Header> headers;
     if (!parseDessenRequest(req, reqLen, method, url, headers)) return DSN_ERR_INVALID;
-    if (method != "GET") return DSN_ERR_UNAVAILABLE;
+    if (method != "GET" && method != "POST" && method != "PUT") return DSN_ERR_UNAVAILABLE;
     if (!HttpDownloader::hasHeapFloor(url)) return DSN_ERR_IO;
 
     const size_t maxBytes = std::min<size_t>(respCap - 4, kMaxHttpResponseBytes);
@@ -355,18 +360,17 @@ class DessenAppActivity::HostServices final : public dessen::Services {
     opts.headers = std::move(headers);
     opts.statusOut = &status;
     opts.captureErrorBody = true;
-    const bool ok = HttpDownloader::fetchUrl(
-        url,
-        [resp, maxBytes, &received](const uint8_t* data, const size_t len) -> bool {
-          if (!data || len == 0) return true;
-          const size_t take = std::min(maxBytes - received, len);
-          if (take > 0) {
-            std::memcpy(resp + 4 + received, data, take);
-            received += take;
-          }
-          return received < maxBytes;
-        },
-        opts);
+    const auto sink = [resp, maxBytes, &received](const uint8_t* data, const size_t len) -> bool {
+      if (!data || len == 0) return true;
+      const size_t take = std::min(maxBytes - received, len);
+      if (take > 0) {
+        std::memcpy(resp + 4 + received, data, take);
+        received += take;
+      }
+      return received < maxBytes;
+    };
+    const bool ok = (method == "GET") ? HttpDownloader::fetchUrl(url, sink, opts)
+                                      : HttpDownloader::sendRequest(method, url, body, bodyLen, sink, opts);
     if (status == 0 && !ok && received == 0) return DSN_ERR_IO;
     if (status == 0) status = HttpDownloader::lastStatus();
     resp[0] = static_cast<uint8_t>((status >> 8) & 0xFF);
@@ -529,6 +533,26 @@ class DessenAppActivity::HostServices final : public dessen::Services {
   int xsLinkTakeSay() override { return owner_.manifest().permNearby ? owner_.linkTakeSay() : -1; }
   void xsLinkStop() override { owner_.linkStop(); }
 
+  int xsWifiRelease() override {
+    owner_.releaseAppWifi();
+    return 0;
+  }
+
+  int xsWorkerOpen(const char* path, const uint32_t memKb) override {
+    if (!owner_.manifest().permStorage) return DSN_ERR_DENIED;
+    std::string sdPath;
+    if (!resolveAppPath(path, sdPath)) return DSN_ERR_DENIED;
+    return owner_.workerOpen(sdPath, memKb);
+  }
+
+  int xsWorkerSend(const uint8_t* data, const uint32_t len) override { return owner_.workerSend(data, len); }
+
+  int xsWorkerStep(const uint32_t budget, uint8_t* resp, const uint32_t cap) override {
+    return owner_.workerStep(budget, resp, cap);
+  }
+
+  int xsWorkerClose() override { return owner_.workerClose(); }
+
  private:
   bool resolveAppPath(const char* guestPath, std::string& outSdPath, const bool allowDirRoot = false) const {
     if (!guestPath || guestPath[0] != '/') return false;
@@ -581,6 +605,7 @@ void DessenAppActivity::releaseAppWifi() {
 }
 
 int DessenAppActivity::startWifiConnect() {
+  workerClose();
   if (WiFi.status() == WL_CONNECTED) return 0;
   if (!wifiPolicy_.mayJoin(inAppLoop_, linkActive_, millis())) return DSN_ERR_IO;
   if (kbOpen_ || kbPendingOpen_ || wifiOpen_ || wifiPendingOpen_) return DSN_ERR_UNAVAILABLE;
@@ -600,6 +625,7 @@ int DessenAppActivity::pollAsyncOp() {
 }
 
 bool DessenAppActivity::ensureWifi() {
+  workerClose();
   if (WiFi.status() == WL_CONNECTED) return true;
   if (!wifiPolicy_.mayJoin(inAppLoop_, linkActive_, millis())) return false;
 
@@ -662,6 +688,7 @@ int DessenAppActivity::pollTextInput() {
 }
 
 int DessenAppActivity::linkStart(const uint16_t gameId) {
+  workerClose();
   linkStop();
   releaseAppWifi();
   linkRadio_ = makeUniqueNoThrow<linkplay::Radio>();
@@ -740,6 +767,188 @@ void DessenAppActivity::linkStop() {
     linkRadio_.reset();
   }
   linkActive_ = false;
+}
+
+namespace {
+constexpr int kWorkerExit = 1;
+constexpr int kWorkerYield = 2;
+}  // namespace
+
+struct DessenAppActivity::WorkerState {
+  dvm_t vm{};
+  uint8_t* mem = nullptr;
+  size_t memCap = 0;
+  uint8_t stdinBuf[kWorkerStdinCap]{};
+  uint32_t stdinHead = 0;
+  uint32_t stdinTail = 0;
+  uint32_t stdinCount = 0;
+  uint8_t stdoutBuf[kWorkerStdoutCap]{};
+  uint32_t stdoutHead = 0;
+  uint32_t stdoutTail = 0;
+  uint32_t stdoutCount = 0;
+  bool open = false;
+  bool exited = false;
+  bool faulted = false;
+  int exitCode = 0;
+
+  ~WorkerState() {
+    if (mem) std::free(mem);
+  }
+};
+
+namespace {
+int workerEcall(dvm_t* vm, void* ctx) {
+  auto* w = static_cast<DessenAppActivity::WorkerState*>(ctx);
+  uint32_t* a = &vm->x[10];
+  switch (vm->x[17]) {
+    case 0:  // worker_exit(code)
+      w->exited = true;
+      w->exitCode = static_cast<int>(a[0]);
+      return kWorkerExit;
+    case 1: {  // worker_read(buf, cap) -> i32
+      const uint32_t cap = a[1];
+      uint8_t* dst = static_cast<uint8_t*>(dvm_ptr(vm, a[0], cap));
+      if (!dst) {
+        a[0] = static_cast<uint32_t>(DSN_ERR_INVALID);
+        return 0;
+      }
+      const uint32_t n = std::min(cap, w->stdinCount);
+      for (uint32_t i = 0; i < n; ++i) {
+        dst[i] = w->stdinBuf[w->stdinTail];
+        w->stdinTail = (w->stdinTail + 1u) % kWorkerStdinCap;
+      }
+      w->stdinCount -= n;
+      a[0] = n;
+      return 0;
+    }
+    case 2: {  // worker_write(buf, len) -> i32
+      const uint32_t len = a[1];
+      const uint8_t* src = static_cast<const uint8_t*>(dvm_ptr(vm, a[0], len));
+      if (!src) {
+        a[0] = static_cast<uint32_t>(DSN_ERR_INVALID);
+        return 0;
+      }
+      const uint32_t freeSpace = kWorkerStdoutCap - w->stdoutCount;
+      const uint32_t n = std::min(len, freeSpace);
+      for (uint32_t i = 0; i < n; ++i) {
+        w->stdoutBuf[w->stdoutHead] = src[i];
+        w->stdoutHead = (w->stdoutHead + 1u) % kWorkerStdoutCap;
+      }
+      w->stdoutCount += n;
+      a[0] = n;
+      return 0;
+    }
+    case 3:  // worker_millis() -> u32
+      a[0] = static_cast<uint32_t>(millis());
+      return 0;
+    case 4:  // worker_yield()
+      return kWorkerYield;
+    default:
+      a[0] = static_cast<uint32_t>(DSN_ERR_UNAVAILABLE);
+      return 0;
+  }
+}
+}  // namespace
+
+int DessenAppActivity::workerOpen(const std::string& sdPath, const uint32_t memKb) {
+  if (!manifest_.permStorage) return DSN_ERR_DENIED;
+  if (memKb == 0) return DSN_ERR_INVALID;
+#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
+#if !defined(BOARD_HAS_PSRAM)
+  return DSN_ERR_UNAVAILABLE;
+#else
+  if (!psramFound()) return DSN_ERR_UNAVAILABLE;
+#endif
+#endif
+  // PSRAM mutual-exclusion invariant: never hold a worker arena alongside Wi-Fi or LinkPlay.
+  if (wifiLease_ || WiFi.status() == WL_CONNECTED || wifiOpen_ || wifiPendingOpen_ || linkActive_) {
+    return DSN_ERR_UNAVAILABLE;
+  }
+
+  workerClose();
+
+  HalFile f;
+  if (!Storage.openFileForRead(kLogTag, sdPath.c_str(), f)) return DSN_ERR_IO;
+  const size_t fileSize = f.size();
+  if (fileSize < 16 || fileSize > kMaxWorkerMemBytes) return DSN_ERR_INVALID;
+
+  size_t cap = std::max(static_cast<size_t>(memKb) * 1024u, fileSize + kGuestHeadroomBytes);
+  cap = std::clamp<size_t>(cap, kMinGuestMemBytes, kMaxWorkerMemBytes);
+  cap = (cap + 3u) & ~size_t(3u);
+
+  auto state = makeUniqueNoThrow<WorkerState>();
+  if (!state) return DSN_ERR_IO;
+#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
+  state->mem = static_cast<uint8_t*>(heap_caps_aligned_alloc(4, cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!state->mem) {
+    state->mem = static_cast<uint8_t*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  }
+#else
+  state->mem = static_cast<uint8_t*>(std::malloc(cap));
+#endif
+  if (!state->mem) return DSN_ERR_UNAVAILABLE;
+  state->memCap = cap;
+
+  const size_t n = f.read(state->mem, fileSize);
+  if (n != fileSize) return DSN_ERR_IO;
+  if (dvm_load(&state->vm, state->mem, static_cast<uint32_t>(fileSize), static_cast<uint32_t>(cap)) != DVM_LOAD_OK) {
+    return DSN_ERR_INVALID;
+  }
+
+  state->open = true;
+  worker_ = std::move(state);
+  LOG_INF(kLogTag, "[%s] Worker opened (%u bytes, %u KB PSRAM arena)", manifest_.id.c_str(),
+          static_cast<unsigned>(fileSize), static_cast<unsigned>(cap / 1024u));
+  return 0;
+}
+
+int DessenAppActivity::workerSend(const uint8_t* data, const uint32_t len) {
+  if (!worker_ || !worker_->open || worker_->exited || worker_->faulted) return DSN_ERR_INVALID;
+  if (len == 0) return 0;
+  if (!data) return DSN_ERR_INVALID;
+  const uint32_t freeSpace = kWorkerStdinCap - worker_->stdinCount;
+  const uint32_t n = std::min(len, freeSpace);
+  for (uint32_t i = 0; i < n; ++i) {
+    worker_->stdinBuf[worker_->stdinHead] = data[i];
+    worker_->stdinHead = (worker_->stdinHead + 1u) % kWorkerStdinCap;
+  }
+  worker_->stdinCount += n;
+  return static_cast<int>(n);
+}
+
+int DessenAppActivity::workerStep(uint32_t budget, uint8_t* resp, const uint32_t cap) {
+  if (!worker_ || !worker_->open || !resp || cap == 0) return DSN_ERR_INVALID;
+  budget = std::clamp<uint32_t>(budget, 1000u, 500000u);
+
+  if (!worker_->exited && !worker_->faulted && worker_->stdoutCount < (kWorkerStdoutCap * 3u) / 4u) {
+    const int rc = dvm_run(&worker_->vm, budget, workerEcall, worker_.get());
+    if (rc < 0) {
+      worker_->faulted = true;
+    } else if (rc == kWorkerExit) {
+      worker_->exited = true;
+    }
+  }
+
+  if (worker_->stdoutCount > 0) {
+    const uint32_t n = std::min(worker_->stdoutCount, cap);
+    for (uint32_t i = 0; i < n; ++i) {
+      resp[i] = worker_->stdoutBuf[worker_->stdoutTail];
+      worker_->stdoutTail = (worker_->stdoutTail + 1u) % kWorkerStdoutCap;
+    }
+    worker_->stdoutCount -= n;
+    return static_cast<int>(n);
+  }
+  if (worker_->faulted) return DSN_ERR_INVALID;
+  if (worker_->exited) return DSN_ERR_IO;
+  return 0;
+}
+
+int DessenAppActivity::workerClose() {
+  if (worker_) {
+    worker_.reset();
+    LOG_INF(kLogTag, "[%s] Worker closed", manifest_.id.c_str());
+  }
+  return 0;
 }
 
 void DessenAppActivity::pushTouchSample(const int16_t x, const int16_t y, const uint16_t flags) {
@@ -834,6 +1043,7 @@ bool DessenAppActivity::loadAndInitDessen() {
 }
 
 void DessenAppActivity::teardownDessen() {
+  workerClose();
   if (imuActive_) {
     halTiltSensor.sleepForApp();
     imuActive_ = false;

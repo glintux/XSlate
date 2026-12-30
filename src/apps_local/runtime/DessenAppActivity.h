@@ -76,6 +76,13 @@ class DessenAppActivity final : public Activity {
   int linkTakeSay();
   void linkStop();
 
+  // Headless resumable worker VM lifecycle helpers (mutually exclusive with Wi-Fi and LinkPlay).
+  struct WorkerState;
+  int workerOpen(const std::string& sdPath, uint32_t memKb);
+  int workerSend(const uint8_t* data, uint32_t len);
+  int workerStep(uint32_t budget, uint8_t* resp, uint32_t cap);
+  int workerClose();
+
  private:
   class HostServices;
 
@@ -115,6 +122,7 @@ class DessenAppActivity final : public Activity {
   bool linkActive_ = false;
   std::unique_ptr<linkplay::Radio> linkRadio_;
   std::unique_ptr<linkplay::Session> linkSession_;
+  std::unique_ptr<WorkerState> worker_;
 
   bool inAppLoop_ = false;
   xapp::WifiJoinPolicy wifiPolicy_;

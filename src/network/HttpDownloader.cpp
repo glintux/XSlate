@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "DeviceReport.h"
+#include "TrustedRootCAs.h"
 #include "WifiPowerSaveGuard.h"
 
 extern "C" void wolfSSL_Arduino_Serial_Print(const char* const msg) { LOG_DBG("WOLFSSL", "%s", msg); }
@@ -64,16 +65,22 @@ bool openRequest(const char* method, const std::string& url) {
 
 // Every hop of every request. Device report headers ride only on the starting
 // origin (`url`): a redirect off one of our hosts carries nothing onward.
-void applyCommonClientSetup(freeink::SecureHttpClient& http, const std::string& url, const bool sameOrigin) {
+void applyCommonClientSetup(freeink::SecureHttpClient& http, const std::string& startUrl, const bool sameOrigin,
+                            const std::string& hopUrl = "") {
   http.setTimeout(HTTP_TIMEOUT_MS);
-  http.setInsecure();
+  const std::string& checkUrl = hopUrl.empty() ? startUrl : hopUrl;
+  if (const char* ca = netca::trustedCaForUrl(checkUrl)) {
+    http.setCACert(ca);
+  } else {
+    http.setInsecure();
+  }
   // setUserAgent replaces SecureHttpClient's built-in UA; addHeader would
   // append a second User-Agent header, which strict servers reject (aiohttp
   // answers 400 "Duplicate 'User-Agent' header found").
   http.setUserAgent("XSlate-ESP32-" CROSSPOINT_VERSION);
   if (!sameOrigin) return;
   devreport::Header report[devreport::kHeaderCount];
-  const int reportHeaders = devreport::headersFor(url.c_str(), report);
+  const int reportHeaders = devreport::headersFor(startUrl.c_str(), report);
   for (int i = 0; i < reportHeaders; ++i) http.addHeader(report[i].name, report[i].value);
 }
 
@@ -248,7 +255,7 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
     // Credentials belong to the starting origin only: a redirect to another
     // origin (a CDN) must not receive them.
     const bool sameOrigin = freeink::fetchOrigin(current) == startOrigin;
-    applyCommonClientSetup(http, url, sameOrigin);
+    applyCommonClientSetup(http, url, sameOrigin, current);
     if (sameOrigin) {
       if (!options.bearer.empty()) {
         http.addHeader("Authorization", "Bearer " + options.bearer);
@@ -264,7 +271,7 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
     LOG_DBG("HTTP", "wolfSSL GET: %s", current.c_str());
     status = http.GET([&](const uint8_t* data, size_t len) {
       const int st = http.getStatus();
-      const bool wanted = (st >= 200 && st < 300) || (options.captureErrorBody && st == 401);
+      const bool wanted = (st >= 200 && st < 300) || (options.captureErrorBody && st >= 400 && st < 500);
       if (!wanted) return true;  // redirect or error body: drain
       if (!onData(data, len)) {
         sinkStopped = true;
@@ -274,6 +281,66 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
     });
     if (options.wwwAuthenticateOut) *options.wwwAuthenticateOut = http.getCombinedHeader("www-authenticate");
     if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+      const std::string location = http.getHeader("location");
+      if (location.empty() || !freeink::SecureHttpClient::resolveUrl(current, location, current)) break;
+      continue;
+    }
+    break;
+  }
+  closeRequest(url, status, freeink::fetchOrigin(current) == startOrigin);
+  if (options.statusOut) *options.statusOut = g_lastStatus;
+  return status >= 200 && status < 300 && !sinkStopped;
+}
+
+bool HttpDownloader::sendRequest(const std::string& method, const std::string& url, const uint8_t* body, size_t bodyLen,
+                                 const DataCallback& onData, const FetchOptions& options) {
+  if (options.wwwAuthenticateOut) options.wwwAuthenticateOut->clear();
+  if (!openRequest(method.c_str(), url)) {
+    if (options.statusOut) *options.statusOut = 0;
+    return false;
+  }
+  WifiPowerSaveGuard psGuard;
+  std::string current = url;
+  const std::string startOrigin = freeink::fetchOrigin(url);
+  int status = 0;
+  bool sinkStopped = false;
+  for (int hop = 0; hop <= MAX_REDIRECTS; ++hop) {
+    freeink::SecureHttpClient http;
+    if (!http.begin(current)) {
+      LOG_ERR("HTTP", "bad URL: %s", current.c_str());
+      status = 0;
+      break;
+    }
+    const bool sameOrigin = freeink::fetchOrigin(current) == startOrigin;
+    applyCommonClientSetup(http, url, sameOrigin, current);
+    if (sameOrigin) {
+      if (!options.bearer.empty()) {
+        http.addHeader("Authorization", "Bearer " + options.bearer);
+      } else if (!options.username.empty() && !options.password.empty()) {
+        http.setBasicAuth(options.username, options.password);
+      }
+      for (const auto& h : options.headers) http.addHeader(h.first, h.second);
+    }
+    if (!options.accept.empty()) http.addHeader("Accept", options.accept);
+    if (!options.acceptLanguage.empty()) http.addHeader("Accept-Language", options.acceptLanguage);
+    http.addHeader("Accept-Encoding", "identity");
+
+    LOG_DBG("HTTP", "wolfSSL %s: %s", method.c_str(), current.c_str());
+    const uint8_t* reqBody = sameOrigin ? body : nullptr;
+    const size_t reqLen = sameOrigin ? bodyLen : 0;
+    status = http.sendRequest(method.c_str(), reqBody, reqLen, [&](const uint8_t* data, size_t len) {
+      const int st = http.getStatus();
+      const bool wanted = (st >= 200 && st < 300) || (options.captureErrorBody && st >= 400 && st < 500);
+      if (!wanted || !onData) return true;
+      if (!onData(data, len)) {
+        sinkStopped = true;
+        return false;
+      }
+      return true;
+    });
+    if (options.wwwAuthenticateOut) *options.wwwAuthenticateOut = http.getCombinedHeader("www-authenticate");
+    if ((method == "GET" && (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) ||
+        status == 307 || status == 308) {
       const std::string location = http.getHeader("location");
       if (location.empty() || !freeink::SecureHttpClient::resolveUrl(current, location, current)) break;
       continue;

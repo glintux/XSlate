@@ -37,6 +37,7 @@ class AppStoreActivity final : public Activity {
     std::string id;
     std::string name;
     xapp::Category category = xapp::Category::Game;
+    xapp::Runtime runtime = xapp::Runtime::Wasm;
     std::string subcategory;
     std::string version;
     uint16_t abi = 1;
@@ -49,6 +50,7 @@ class AppStoreActivity final : public Activity {
     bool hasSleepPerm = false;
     bool hasNetPerm = false;
     bool hasNearbyPerm = false;
+    bool requiresPsram = false;
     std::vector<xapp::RecommendedPlugin> recommendedPlugins;
   };
 
