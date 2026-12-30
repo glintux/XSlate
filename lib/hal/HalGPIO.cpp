@@ -15,9 +15,14 @@
 #include <BoardT5S3.h>
 #endif
 #if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_TMA525C
+#include <I2cBusLock.h>
 #include <Wire.h>
 #include <driver/gpio.h>
 #include <driver/rtc_io.h>
+#if !defined(SIMULATOR)
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#endif
 #endif
 
 // Dev-build synthetic input (see lib/DevInput/DevInputInjector.h): every input
@@ -171,47 +176,6 @@ void HalGPIO::begin() {
 #endif
   inputMgr.begin();
 
-#if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_TMA525C
-  // Parade TMA525C recovery on boot: after USB resets or deep-sleep wakes,
-  // the controller can answer I2C power-on/sysinfo while its analog scan
-  // baseline is wedged. Running SUSPEND_SCANNING -> CALIBRATE_IDACS ->
-  // INITIALIZE_BASELINES -> RESUME_SCANNING (~380 ms) guarantees live touch
-  // on every boot without needing a stock firmware reflash.
-  if (inputMgr.hasTouch()) {
-    const auto& t = BoardConfig::ACTIVE.touch;
-    auto drain = [&]() {
-      if (t.irq < 0 || digitalRead(t.irq) != LOW) return;
-      Wire.requestFrom(static_cast<uint8_t>(t.i2cAddress), static_cast<size_t>(2));
-      uint16_t len = 0;
-      if (Wire.available() >= 2) {
-        len = static_cast<uint16_t>(Wire.read()) | (static_cast<uint16_t>(Wire.read()) << 8);
-      }
-      if (len >= 2 && len <= 128) {
-        Wire.requestFrom(static_cast<uint8_t>(t.i2cAddress), static_cast<size_t>(len));
-        while (Wire.available()) (void)Wire.read();
-      }
-    };
-    auto sendPip = [&](const uint8_t* cmd, const size_t len, const unsigned long waitMs) {
-      Wire.beginTransmission(t.i2cAddress);
-      Wire.write(cmd, len);
-      if (Wire.endTransmission() != 0) return;
-      const unsigned long t0 = millis();
-      while (millis() - t0 < waitMs && t.irq >= 0 && digitalRead(t.irq) != LOW) delay(2);
-      drain();
-    };
-    static constexpr uint8_t kSuspend[] = {0x04, 0x00, 0x05, 0x00, 0x2F, 0x00, 0x03};
-    static constexpr uint8_t kCalIdac[] = {0x04, 0x00, 0x06, 0x00, 0x2F, 0x00, 0x28, 0x00};
-    static constexpr uint8_t kInitBase[] = {0x04, 0x00, 0x06, 0x00, 0x2F, 0x00, 0x29, 0x07};
-    static constexpr uint8_t kResume[] = {0x04, 0x00, 0x05, 0x00, 0x2F, 0x00, 0x04};
-    sendPip(kSuspend, sizeof(kSuspend), 500);
-    sendPip(kCalIdac, sizeof(kCalIdac), 1500);
-    sendPip(kInitBase, sizeof(kInitBase), 1000);
-    sendPip(kResume, sizeof(kResume), 500);
-    for (int i = 0; i < 4 && t.irq >= 0 && digitalRead(t.irq) == LOW; ++i) drain();
-    LOG_INF("INPUT", "Picco touch calibrated and resumed");
-  }
-#endif
-
   // InputManager::begin() returns void, and the touch probe inside it can fail
   // silently: if the GT911 answers on neither candidate I2C address the SDK
   // sets touchDataEnabled = false and says so only under TOUCH_PROBE_DEBUG,
@@ -273,7 +237,86 @@ bool HalGPIO::isPressed(uint8_t buttonIndex) const {
   return inputMgr.isPressed(buttonIndex);
 }
 
+#if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_TMA525C && !defined(SIMULATOR)
+void HalGPIO::runPiccoTouchCalibration() {
+  // Parade TMA525C recovery on boot: after USB resets or deep-sleep wakes,
+  // the controller can answer I2C power-on/sysinfo while its analog scan
+  // baseline is wedged. Running SUSPEND_SCANNING -> CALIBRATE_IDACS ->
+  // INITIALIZE_BASELINES -> RESUME_SCANNING (~380 ms) guarantees live touch
+  // on every boot without needing a stock firmware reflash.
+  const auto& t = BoardConfig::ACTIVE.touch;
+  auto drain = [&]() {
+    if (t.irq < 0 || digitalRead(t.irq) != LOW) return;
+    const freeink::I2cBusLock busLock;
+    Wire.requestFrom(static_cast<uint8_t>(t.i2cAddress), static_cast<size_t>(2));
+    uint16_t len = 0;
+    if (Wire.available() >= 2) {
+      len = static_cast<uint16_t>(Wire.read()) | (static_cast<uint16_t>(Wire.read()) << 8);
+    }
+    if (len >= 2 && len <= 128) {
+      Wire.requestFrom(static_cast<uint8_t>(t.i2cAddress), static_cast<size_t>(len));
+      while (Wire.available()) (void)Wire.read();
+    }
+  };
+  auto sendPip = [&](const uint8_t* cmd, const size_t len, const unsigned long waitMs) -> bool {
+    bool txOk = false;
+    {
+      const freeink::I2cBusLock busLock;
+      Wire.beginTransmission(t.i2cAddress);
+      Wire.write(cmd, len);
+      txOk = Wire.endTransmission() == 0;
+    }
+    if (!txOk) return false;
+    const unsigned long t0 = millis();
+    while (millis() - t0 < waitMs && t.irq >= 0 && digitalRead(t.irq) != LOW) delay(2);
+    drain();
+    return true;
+  };
+  static constexpr uint8_t kSuspend[] = {0x04, 0x00, 0x05, 0x00, 0x2F, 0x00, 0x03};
+  static constexpr uint8_t kCalIdac[] = {0x04, 0x00, 0x06, 0x00, 0x2F, 0x00, 0x28, 0x00};
+  static constexpr uint8_t kInitBase[] = {0x04, 0x00, 0x06, 0x00, 0x2F, 0x00, 0x29, 0x07};
+  static constexpr uint8_t kResume[] = {0x04, 0x00, 0x05, 0x00, 0x2F, 0x00, 0x04};
+  if (!sendPip(kSuspend, sizeof(kSuspend), 500)) return;
+  sendPip(kCalIdac, sizeof(kCalIdac), 1500);
+  sendPip(kInitBase, sizeof(kInitBase), 1000);
+  sendPip(kResume, sizeof(kResume), 500);
+  for (int i = 0; i < 4 && t.irq >= 0 && digitalRead(t.irq) == LOW; ++i) drain();
+  LOG_INF("INPUT", "Picco touch calibrated and resumed");
+}
+
+void HalGPIO::piccoCalibTask(void* arg) {
+  auto* self = static_cast<HalGPIO*>(arg);
+  self->runPiccoTouchCalibration();
+  self->inputMgr.setTouchPollPaused(false);
+  self->_piccoCalibrating.store(false, std::memory_order_release);
+  vTaskDelete(nullptr);
+}
+
+void HalGPIO::waitForPiccoTouchCalibration() const {
+  for (int waited = 0; waited < 2000 && _piccoCalibrating.load(std::memory_order_acquire); waited += 5) {
+    delay(5);
+  }
+}
+#endif
+
+void HalGPIO::startDeferredTouchInit() {
+#if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_TMA525C && !defined(SIMULATOR)
+  if (!inputMgr.hasTouch()) return;
+  freeink::enableI2cBusLock();
+  inputMgr.setTouchPollPaused(true);
+  _piccoCalibrating.store(true, std::memory_order_release);
+  if (xTaskCreatePinnedToCore(&HalGPIO::piccoCalibTask, "picco_cal", 4096, this, 1, nullptr, 0) != pdPASS) {
+    runPiccoTouchCalibration();
+    inputMgr.setTouchPollPaused(false);
+    _piccoCalibrating.store(false, std::memory_order_release);
+  }
+#endif
+}
+
 void HalGPIO::prepareForDeepSleep() {
+#if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_TMA525C && !defined(SIMULATOR)
+  waitForPiccoTouchCalibration();
+#endif
   if (!inputMgr.prepareForDeepSleep()) LOG_ERR("GPIO", "Failed to put touch controller to sleep");
 }
 

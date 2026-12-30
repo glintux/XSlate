@@ -3,6 +3,10 @@
 #include <Arduino.h>
 #include <InputManager.h>
 
+#if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_TMA525C && !defined(SIMULATOR)
+#include <atomic>
+#endif
+
 // Display SPI pins (custom pins for XteinkX4, not hardware SPI defaults)
 #define EPD_SCLK 8   // SPI Clock
 #define EPD_MOSI 10  // SPI MOSI (Master Out Slave In)
@@ -53,6 +57,12 @@ class HalGPIO {
 
  private:
   DeviceType _deviceType = DeviceType::X4;
+#if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_TMA525C && !defined(SIMULATOR)
+  std::atomic<bool> _piccoCalibrating{false};
+  static void piccoCalibTask(void* arg);
+  void runPiccoTouchCalibration();
+  void waitForPiccoTouchCalibration() const;
+#endif
 
  public:
   HalGPIO() = default;
@@ -70,6 +80,9 @@ class HalGPIO {
 
   // Start button GPIO and setup SPI for screen and SD card
   void begin();
+  // Launches deferred post-frontlight touch calibration where needed (Picco TMA525C)
+  // so it overlaps with display initialization and first refresh.
+  void startDeferredTouchInit();
   void prepareForDeepSleep();
 
   // Button input methods

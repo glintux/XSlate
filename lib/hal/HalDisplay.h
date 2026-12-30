@@ -116,6 +116,9 @@ class HalDisplay {
 #endif
   // Power the panel down between frames, keeping its image; the next paint wakes it.
   void controllerIdle();
+  // Restores the pre-sleep frame in the panel driver's history without
+  // refreshing (e.g. EEGO A4 Quick Resume wake). Returns true if supported.
+  bool restoreVisibleFrame();
 
   // Access to frame buffer
   uint8_t* getFrameBuffer() const;

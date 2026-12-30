@@ -1148,6 +1148,10 @@ void setup() {
   bool allowFastInitialReaderRefresh = false;
   bool cleanInitialHome = false;
 
+#if !defined(SIMULATOR)
+  gpio.startDeferredTouchInit();
+#endif
+
   setupDisplayAndFonts(resume != BootResume::Splash);
 
   switch (resume) {
@@ -1168,6 +1172,13 @@ void setup() {
           renderer.cleanupGrayscaleWithFrameBuffer();
           allowFastInitialReaderRefresh = true;
         }
+#if !defined(SIMULATOR)
+        else if (display.restoreVisibleFrame()) {
+          // Panels like EEGO A4 (UC8279C) seed DTM1 and Gray3 history from the
+          // saved Quick Resume frame so the first wake paint is a single refresh.
+          allowFastInitialReaderRefresh = true;
+        }
+#endif
       } else {
         // With the fading fix the X3 wake refresh is not promoted to HALF, and
         // controller RAM is white; clean the retained sleep image on the first Home paint.

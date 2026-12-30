@@ -172,6 +172,11 @@ void HalDisplay::controllerIdle() {
   einkDisplay.controllerIdle();
 }
 
+bool HalDisplay::restoreVisibleFrame() {
+  DisplayOpGuard guard(activeDisplayOps);
+  return einkDisplay.restoreVisibleFrame();
+}
+
 uint8_t* HalDisplay::getFrameBuffer() const { return einkDisplay.getFrameBuffer(); }
 
 uint8_t* HalDisplay::lendFrameBufferStorage(uint32_t* sizeOut) { return einkDisplay.lendBuildStorage(sizeOut); }
